@@ -1,183 +1,26 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>三分钟热情项目管理系统</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
-</head>
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="theme-color" content="#f4f0e8"><title>三分钟热情 · 今天推进一点</title><link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='20260830-life-week') }}"></head>
 <body>
-    <!-- 主页面容器 -->
-    <div id="main-container" class="container">
-        <header>
-            <h1>🎯 三分钟热情项目管理系统</h1>
-            <p class="subtitle">掌控你的探索流水线</p>
-        </header>
+<div class="app-shell">
+<header class="topbar"><button class="brand" type="button" data-tab="today"><span class="brand-mark">3′</span><span><strong>三分钟热情</strong><small>让每次好奇都有回声</small></span></button><button class="quick-capture" type="button" data-action="open-idea">＋ 捕捉想法</button></header>
+<nav class="nav-tabs" aria-label="主导航"><button class="nav-tab active" data-tab="today">今天</button><button class="nav-tab" data-tab="business">90天验证</button><button class="nav-tab" data-tab="experiments">实验 <span id="active-count" class="badge">0</span></button><button class="nav-tab" data-tab="incubator">想法</button><button class="nav-tab" data-tab="archive">足迹</button></nav>
+<main>
+<section id="today-tab" class="tab-panel active"><div class="today-heading"><div><p class="eyebrow" id="today-date"></p><h1>今天，走向真实世界</h1></div><p class="today-intro">只承诺三件事：出去一次、连接一个人、让商业更靠近客户。</p></div><section class="life-coach-shell" aria-labelledby="life-coach-title"><div class="life-coach-heading"><div><p class="eyebrow">今日现实行动</p><h2 id="life-coach-title">不记录忙碌，只确认发生</h2></div><span id="life-review-state" class="review-state">尚未计划</span></div><div id="life-coach" aria-live="polite"></div></section><div class="section-divider"><span>原有探索</span></div><div id="today-focus" aria-live="polite"></div><div class="today-grid"><article class="side-card"><div class="card-heading"><h2>正在探索</h2><span id="focus-limit">0 / 3</span></div><div id="active-mini-list"></div><button class="text-button" type="button" data-tab="experiments">管理全部实验 →</button></article><article class="side-card"><div class="card-heading"><h2>该醒来的兴趣</h2><span id="paused-count">0 个暂停</span></div><div id="due-paused-list"></div></article></div></section>
+<section id="business-tab" class="tab-panel"><div class="section-heading"><div><p class="eyebrow">寻找付费需求</p><h1>90天验证</h1><p>不记录忙碌，只记录客户行为。目标是让陌生客户因为问题被解决而付钱。</p></div><button class="primary-button" id="business-create-button" type="button" data-action="open-business">开始一轮验证</button></div><div id="business-dashboard" aria-live="polite"></div></section>
+<section id="experiments-tab" class="tab-panel"><div class="section-heading"><div><p class="eyebrow">保持聚焦</p><h1>我的实验</h1><p>同时最多推进 3 个。其余可以安心暂停，不欠任何进度。</p></div><button class="primary-button" type="button" data-action="open-experiment">启动实验</button></div><div id="experiments-list" class="card-list"></div><div id="experiments-pagination" class="pagination"></div><h2 class="subheading">暂停中</h2><div id="paused-list" class="card-list compact-list"></div></section>
+<section id="incubator-tab" class="tab-panel"><div class="section-heading"><div><p class="eyebrow">先收下，不急着做</p><h1>想法花园</h1><p>好奇心不是待办清单。等合适的时候，再挑一个做最小验证。</p></div><button class="primary-button" type="button" data-action="open-idea">捕捉想法</button></div><div id="incubator-list" class="card-list"></div><div id="incubator-pagination" class="pagination"></div></section>
+<section id="archive-tab" class="tab-panel"><div class="section-heading"><div><p class="eyebrow">完成与停止，都算收获</p><h1>探索足迹</h1><p>这里记录的不是项目成绩，而是你已经验证过的世界。</p></div></div><div id="archive-list" class="card-list"></div><div id="archive-pagination" class="pagination"></div></section>
+</main></div><div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-        <!-- 统计卡片 -->
-        <div class="stats-section">
-            <div class="stat-card">
-                <div class="stat-number" id="incubator-count">0</div>
-                <div class="stat-label">兴趣孵化池</div>
-            </div>
-            <div class="stat-card">
-                <div class="stat-number" id="active-count">0</div>
-                <div class="stat-label">进行中实验</div>
-            </div>
-            <div class="stat-card">
-                <div class="stat-number" id="archive-count">0</div>
-                <div class="stat-label">已完成项目</div>
-            </div>
-        </div>
-
-        <!-- 标签页 -->
-        <div class="tabs">
-            <button class="tab-btn active" onclick="showTab('incubator')">📚 兴趣孵化池</button>
-            <button class="tab-btn" onclick="showTab('experiments')">🚀 进行中实验</button>
-            <button class="tab-btn" onclick="showTab('archive')">📦 项目档案馆</button>
-        </div>
-
-        <!-- 兴趣孵化池 -->
-        <div id="incubator-tab" class="tab-content active">
-            <div class="section-header">
-                <h2>兴趣孵化池</h2>
-                <button class="btn btn-primary" onclick="showAddIdeaModal()">+ 添加想法</button>
-            </div>
-            <div id="incubator-list" class="idea-list"></div>
-            <div id="incubator-pagination" class="pagination"></div>
-        </div>
-
-        <!-- 进行中实验 -->
-        <div id="experiments-tab" class="tab-content">
-            <div class="section-header">
-                <h2>进行中的实验</h2>
-                <button class="btn btn-primary" onclick="showStartExperimentModal()">+ 启动实验</button>
-            </div>
-            <div id="experiments-list" class="experiment-list"></div>
-            <div id="experiments-pagination" class="pagination"></div>
-        </div>
-
-        <!-- 项目档案馆 -->
-        <div id="archive-tab" class="tab-content">
-            <div class="section-header">
-                <h2>项目档案馆</h2>
-            </div>
-            <div id="archive-list" class="archive-list"></div>
-            <div id="archive-pagination" class="pagination"></div>
-        </div>
-    </div>
-
-    <!-- 实验详情页面 -->
-    <div id="detail-page" class="detail-page" style="display: none;">
-        <div class="detail-header">
-            <button class="btn btn-secondary" onclick="goBack()">← 返回</button>
-            <h2 id="detail-page-title">实验详情</h2>
-        </div>
-        <div id="detail-page-content" class="detail-content"></div>
-    </div>
-
-    <!-- 添加想法模态框 -->
-    <div id="add-idea-modal" class="modal">
-        <div class="modal-content">
-            <span class="close" onclick="closeModal('add-idea-modal')">&times;</span>
-            <h2>添加想法到孵化池</h2>
-            <form onsubmit="addIdea(event)">
-                <div class="form-group">
-                    <label>想法描述 *</label>
-                    <input type="text" id="idea-input" required placeholder="例如：学习制作视频">
-                </div>
-                <div class="form-group">
-                    <label>备注</label>
-                    <textarea id="idea-notes" rows="3" placeholder="例如：想制作量化交易科普视频"></textarea>
-                </div>
-                <div class="form-actions">
-                    <button type="button" class="btn btn-secondary" onclick="closeModal('add-idea-modal')">取消</button>
-                    <button type="submit" class="btn btn-primary">添加</button>
-                </div>
-            </form>
-        </div>
-    </div>
-
-    <!-- 启动实验模态框 -->
-    <div id="start-experiment-modal" class="modal">
-        <div class="modal-content">
-            <span class="close" onclick="closeModal('start-experiment-modal')">&times;</span>
-            <h2>启动新实验</h2>
-            <form onsubmit="startExperiment(event)">
-                <div class="form-group">
-                    <label>从孵化池选择</label>
-                    <select id="idea-select" onchange="onIdeaSelectChange()">
-                        <option value="">-- 或直接输入新想法 --</option>
-                    </select>
-                </div>
-                <div class="form-group">
-                    <label>想法/项目名称 *</label>
-                    <input type="text" id="experiment-idea" required placeholder="例如：学习制作视频">
-                </div>
-                <div class="form-group">
-                    <label>实验目标 *</label>
-                    <textarea id="experiment-goal" rows="2" required placeholder="例如：完成一个3分钟的视频，介绍量化交易基础"></textarea>
-                </div>
-                <div class="form-group">
-                    <label>实验天数</label>
-                    <input type="number" id="experiment-days" value="21" min="1">
-                </div>
-                <div class="form-actions">
-                    <button type="button" class="btn btn-secondary" onclick="closeModal('start-experiment-modal')">取消</button>
-                    <button type="submit" class="btn btn-primary">启动实验</button>
-                </div>
-            </form>
-        </div>
-    </div>
-
-
-    <!-- 添加进度记录模态框 -->
-    <div id="add-progress-modal" class="modal">
-        <div class="modal-content">
-            <span class="close" onclick="closeModal('add-progress-modal')">&times;</span>
-            <h2>添加进度记录</h2>
-            <form onsubmit="submitProgress(event)">
-                <input type="hidden" id="progress-exp-id">
-                <div class="form-group">
-                    <label>进度记录 *</label>
-                    <textarea id="progress-note-input" rows="5" required placeholder="记录今天的进展、遇到的问题、学到的知识等..."></textarea>
-                </div>
-                <div class="form-actions">
-                    <button type="button" class="btn btn-secondary" onclick="closeModal('add-progress-modal')">取消</button>
-                    <button type="submit" class="btn btn-primary">添加</button>
-                </div>
-            </form>
-        </div>
-    </div>
-
-    <!-- 完成实验模态框 -->
-    <div id="complete-experiment-modal" class="modal">
-        <div class="modal-content">
-            <span class="close" onclick="closeModal('complete-experiment-modal')">&times;</span>
-            <h2>完成实验 - 复盘</h2>
-            <form onsubmit="completeExperiment(event)">
-                <input type="hidden" id="complete-exp-id">
-                <div class="form-group">
-                    <label>技能/认知收获</label>
-                    <textarea id="complete-skill" rows="3" placeholder="我学到了什么具体的新东西？"></textarea>
-                </div>
-                <div class="form-group">
-                    <label>过程体验</label>
-                    <textarea id="complete-experience" rows="3" placeholder="这个过程本身好玩吗？我还想继续吗？"></textarea>
-                </div>
-                <div class="form-group">
-                    <label>连接可能性</label>
-                    <textarea id="complete-connection" rows="3" placeholder="这个新技能/知识，能否与我已有的其他技能产生连接？"></textarea>
-                </div>
-                <div class="form-actions">
-                    <button type="button" class="btn btn-secondary" onclick="closeModal('complete-experiment-modal')">取消</button>
-                    <button type="submit" class="btn btn-success">完成并归档</button>
-                </div>
-            </form>
-        </div>
-    </div>
-
-    <script src="{{ url_for('static', filename='script.js') }}"></script>
-</body>
-</html>
-
+<dialog id="life-review-dialog" class="dialog"><form id="life-review-form" method="dialog"><button class="dialog-close" type="button" data-close="life-review-dialog">×</button><p class="eyebrow">两分钟晚间确认</p><h2>今天真实发生了什么？</h2><div id="life-review-actions"></div><label>今天的活动范围<select id="life-location" required><option value="beyond_two_points">去了国风美唐、畅悦居之外</option><option value="two_points_only">只在两点一线内</option><option value="not_sure">记不清 / 不确定</option></select></label><label>短视频、无目的刷手机等低级刺激<select id="life-stimulation" required><option value="under_30m">少于 30 分钟</option><option value="30_60m">30–60 分钟</option><option value="1_2h">1–2 小时</option><option value="over_2h">超过 2 小时</option><option value="not_sure">不确定</option></select></label><label>今天最值得记住的感受（可选）<textarea id="life-day-note" rows="2" maxlength="1000" placeholder="什么让我充实、无聊、退缩或想继续？"></textarea></label><div class="dialog-actions"><button class="secondary-button" type="button" data-close="life-review-dialog">稍后再说</button><button class="primary-button" type="submit">确认今天</button></div></form></dialog>
+<dialog id="idea-dialog" class="dialog"><form id="idea-form" method="dialog"><button class="dialog-close" type="button" data-close="idea-dialog">×</button><p class="eyebrow">先捕捉，之后再决定</p><h2>刚才什么让你心动？</h2><label>一句话想法<input id="idea-input" required maxlength="200" placeholder="例如：研究一下城市为什么会繁荣"></label><label>为什么有点在意（可选）<textarea id="idea-notes" rows="3" placeholder="留一点上下文，未来的你会感谢现在的你"></textarea></label><div class="dialog-actions"><button class="secondary-button" type="button" data-close="idea-dialog">取消</button><button class="primary-button" type="submit">收进花园</button></div></form></dialog>
+<dialog id="experiment-dialog" class="dialog"><form id="experiment-form" method="dialog"><button class="dialog-close" type="button" data-close="experiment-dialog">×</button><p class="eyebrow">把好奇变成一次小验证</p><h2>启动一个轻实验</h2><input id="experiment-idea-id" type="hidden"><label>实验名称<input id="experiment-idea" required maxlength="200" placeholder="我想弄明白……"></label><label>这次想验证什么<textarea id="experiment-goal" required rows="2" placeholder="结束时，我希望能回答什么问题？"></textarea></label><label>下一步最小行动<input id="experiment-next-action" required maxlength="200" placeholder="例如：看一个 15 分钟入门视频并记 3 点"></label><label>给这次探索多少天<select id="experiment-days"><option value="3">3 天 · 快速尝试</option><option value="7" selected>7 天 · 推荐</option><option value="14">14 天 · 稍微深入</option><option value="21">21 天 · 长实验</option></select></label><div class="dialog-actions"><button class="secondary-button" type="button" data-close="experiment-dialog">取消</button><button class="primary-button" type="submit">开始探索</button></div></form></dialog>
+<dialog id="checkin-dialog" class="dialog"><form id="checkin-form" method="dialog"><button class="dialog-close" type="button" data-close="checkin-dialog">×</button><p class="eyebrow">十秒钟就够了</p><h2>今天推进了什么？</h2><input id="checkin-id" type="hidden"><label>一句话进展<input id="checkin-note" required maxlength="300" placeholder="我看完了…… / 我试了…… / 我发现……"></label><label>下一步做什么<input id="checkin-next-action" maxlength="200" placeholder="写得越小，越容易再次开始"></label><div class="dialog-actions"><button class="secondary-button" type="button" data-close="checkin-dialog">取消</button><button class="primary-button" type="submit">记下进展</button></div></form></dialog>
+<dialog id="pause-dialog" class="dialog"><form id="pause-form" method="dialog"><button class="dialog-close" type="button" data-close="pause-dialog">×</button><p class="eyebrow">暂停不是放弃</p><h2>什么时候再叫醒它？</h2><input id="pause-id" type="hidden"><label>唤醒日期<input id="pause-wake-at" type="date" required></label><div class="dialog-actions"><button class="secondary-button" type="button" data-close="pause-dialog">取消</button><button class="primary-button" type="submit">安心暂停</button></div></form></dialog>
+<dialog id="finish-dialog" class="dialog"><form id="finish-form" method="dialog"><button class="dialog-close" type="button" data-close="finish-dialog">×</button><p class="eyebrow">把结论留下，兴趣就没有白费</p><h2>结束这次探索</h2><input id="finish-id" type="hidden"><label>我验证或学到了什么<textarea id="finish-skill" rows="3" placeholder="一句话也可以"></textarea></label><label>还想继续吗？为什么？<textarea id="finish-experience" rows="2"></textarea></label><label>它和什么产生了连接？<textarea id="finish-connection" rows="2"></textarea></label><div class="dialog-actions"><button class="secondary-button" type="button" data-close="finish-dialog">取消</button><button class="primary-button" type="submit">完成并沉淀</button></div></form></dialog>
+<dialog id="drop-dialog" class="dialog"><form id="drop-form" method="dialog"><button class="dialog-close" type="button" data-close="drop-dialog">×</button><p class="eyebrow">停止也是一种验证结果</p><h2>为什么不继续了？</h2><input id="drop-id" type="hidden"><label>留给未来自己的结论<textarea id="drop-conclusion" required rows="3" placeholder="例如：目前投入太大；实际体验后发现并不喜欢"></textarea></label><div class="dialog-actions"><button class="secondary-button" type="button" data-close="drop-dialog">再想想</button><button class="danger-button" type="submit">记录并结束</button></div></form></dialog>
+<dialog id="business-dialog" class="dialog"><form id="business-form" method="dialog"><button class="dialog-close" type="button" data-close="business-dialog">×</button><p class="eyebrow">90天只验证一件事</p><h2 id="business-dialog-title">写下付费假设</h2><input id="business-id" type="hidden"><label>实验名称<input id="business-name" required maxlength="200" placeholder="例如：QMT策略实盘部署"></label><label>谁是客户<input id="business-customer" required maxlength="300" placeholder="具体到你能找到的人"></label><label>他们正在为什么问题付出代价<textarea id="business-pain" required rows="2"></textarea></label><label>你准备提出什么交易<textarea id="business-offer" required rows="2" placeholder="我帮你……，收费……"></textarea></label><div class="form-grid"><label>单价（元）<input id="business-price" type="number" min="0" value="299"></label><label>90天付费客户目标<input id="business-target-customers" type="number" min="1" value="10"></label><label>目标收入（元）<input id="business-target-revenue" type="number" min="0" value="5000"></label></div><div class="dialog-actions"><button class="secondary-button" type="button" data-close="business-dialog">取消</button><button class="primary-button" id="business-submit-button" type="submit">开始验证</button></div></form></dialog>
+<dialog id="business-checkin-dialog" class="dialog"><form id="business-checkin-form" method="dialog"><button class="dialog-close" type="button" data-close="business-checkin-dialog">×</button><p class="eyebrow">60秒商业打卡</p><h2>今天更接近付费客户了吗？</h2><input id="business-checkin-id" type="hidden"><div class="metric-inputs"><label>触达<input id="bc-contacts" type="number" min="0" value="0"></label><label>访谈<input id="bc-interviews" type="number" min="0" value="0"></label><label>报价<input id="bc-offers" type="number" min="0" value="0"></label><label>付费客户<input id="bc-paid" type="number" min="0" value="0"></label><label>收入<input id="bc-revenue" type="number" min="0" step="0.01" value="0"></label></div><label>今天获得的关键证据<textarea id="bc-evidence" rows="2" placeholder="客户实际做了什么，而不是他说将来会做什么"></textarea></label><label>明天唯一的商业动作<input id="bc-next" maxlength="300" required placeholder="联系谁、问什么或提出什么交易"></label><div class="dialog-actions"><button class="secondary-button" type="button" data-close="business-checkin-dialog">取消</button><button class="primary-button" type="submit">记下事实</button></div></form></dialog>
+<dialog id="business-review-dialog" class="dialog"><form id="business-review-form" method="dialog"><button class="dialog-close" type="button" data-close="business-review-dialog">×</button><p class="eyebrow">每周只做一次判断</p><h2>继续、调整还是停止？</h2><input id="business-review-id" type="hidden"><label>重复出现的痛点<textarea id="br-pain" rows="2"></textarea></label><label>客户发生了什么真实行为<textarea id="br-behavior" rows="2"></textarea></label><label>当前最大的不确定性<input id="br-risk" maxlength="300"></label><label>下周唯一验证目标<input id="br-next" required maxlength="300"></label><label>本周判断<select id="br-decision"><option value="continue">继续：证据正在增强</option><option value="adjust">调整：客户或方案要变化</option><option value="stop">停止：证据不足，关闭实验</option></select></label><div class="dialog-actions"><button class="secondary-button" type="button" data-close="business-review-dialog">取消</button><button class="primary-button" type="submit">保存判断</button></div></form></dialog>
+<script src="{{ url_for('static', filename='script.js', v='20260830-life-week') }}"></script></body></html>

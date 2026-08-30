@@ -36,6 +36,93 @@ class ProjectManagerMySQL:
         
         # 测试连接
         self._test_connection()
+        self._ensure_product_fields()
+        self._ensure_business_tables()
+        self._ensure_life_coach_tables()
+
+    def _ensure_product_fields(self):
+        """为已运行的旧数据库补齐新版字段，不改动现有数据。"""
+        required_columns = {
+            'next_action': "TEXT COMMENT '下一步最小行动'",
+            'last_progress_at': "DATETIME NULL COMMENT '最后一次推进时间'",
+            'wake_at': "DATE NULL COMMENT '暂停后重新唤醒日期'",
+            'outcome': "VARCHAR(30) NULL COMMENT '结束类型'",
+            'conclusion': "TEXT COMMENT '探索结论'",
+        }
+        rows = self._execute_query(
+            "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = %s AND TABLE_NAME = 'projects'",
+            (self.database,)
+        )
+        existing = {row['COLUMN_NAME'] for row in rows}
+        for column, definition in required_columns.items():
+            if column not in existing:
+                self._execute_query(
+                    f"ALTER TABLE projects ADD COLUMN `{column}` {definition}",
+                    fetch=False
+                )
+
+    def _ensure_business_tables(self):
+        """创建独立的90天商业验证数据表，不影响原有项目数据。"""
+        statements = [
+            """CREATE TABLE IF NOT EXISTS business_experiments (
+                id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(200) NOT NULL,
+                customer VARCHAR(300) NOT NULL, pain TEXT NOT NULL, offer_text TEXT NOT NULL,
+                price DECIMAL(10,2) NOT NULL DEFAULT 0, target_customers INT NOT NULL DEFAULT 10,
+                target_revenue DECIMAL(12,2) NOT NULL DEFAULT 5000, start_date DATE NOT NULL,
+                end_date DATE NOT NULL, status VARCHAR(20) NOT NULL DEFAULT 'active',
+                decision VARCHAR(20) NULL, created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL,
+                INDEX idx_business_status (status)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci""",
+            """CREATE TABLE IF NOT EXISTS business_checkins (
+                id INT AUTO_INCREMENT PRIMARY KEY, experiment_id INT NOT NULL, checkin_date DATE NOT NULL,
+                contacts INT NOT NULL DEFAULT 0, interviews INT NOT NULL DEFAULT 0,
+                offers INT NOT NULL DEFAULT 0, paid_customers INT NOT NULL DEFAULT 0,
+                revenue DECIMAL(12,2) NOT NULL DEFAULT 0, evidence TEXT, next_action TEXT,
+                created_at DATETIME NOT NULL,
+                FOREIGN KEY (experiment_id) REFERENCES business_experiments(id) ON DELETE CASCADE,
+                INDEX idx_checkin_experiment_date (experiment_id, checkin_date)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci""",
+            """CREATE TABLE IF NOT EXISTS business_reviews (
+                id INT AUTO_INCREMENT PRIMARY KEY, experiment_id INT NOT NULL, review_date DATE NOT NULL,
+                repeated_pain TEXT, customer_behavior TEXT, biggest_risk TEXT, next_test TEXT NOT NULL,
+                decision VARCHAR(20) NOT NULL, created_at DATETIME NOT NULL,
+                FOREIGN KEY (experiment_id) REFERENCES business_experiments(id) ON DELETE CASCADE,
+                INDEX idx_review_experiment_date (experiment_id, review_date)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"""
+        ]
+        for sql in statements:
+            self._execute_query(sql, fetch=False)
+
+    def _ensure_life_coach_tables(self):
+        """创建行动教练首版数据表。"""
+        statements = [
+            """CREATE TABLE IF NOT EXISTS life_actions (
+                id INT AUTO_INCREMENT PRIMARY KEY, action_date DATE NOT NULL,
+                category VARCHAR(32) NOT NULL, title VARCHAR(300) NOT NULL,
+                status VARCHAR(20) NOT NULL DEFAULT 'planned', result_note TEXT,
+                business_experiment_id INT NULL, business_checkin_id INT NULL,
+                created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL,
+                UNIQUE KEY uq_life_action_date_category (action_date, category),
+                INDEX idx_life_action_date (action_date),
+                FOREIGN KEY (business_experiment_id) REFERENCES business_experiments(id) ON DELETE SET NULL,
+                FOREIGN KEY (business_checkin_id) REFERENCES business_checkins(id) ON DELETE SET NULL
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci""",
+            """CREATE TABLE IF NOT EXISTS daily_reviews (
+                id INT AUTO_INCREMENT PRIMARY KEY, review_date DATE NOT NULL,
+                location_scope VARCHAR(30) NOT NULL, low_stimulation_bucket VARCHAR(20) NOT NULL,
+                day_note TEXT, completed_at DATETIME NOT NULL, created_at DATETIME NOT NULL,
+                updated_at DATETIME NOT NULL, UNIQUE KEY uq_daily_review_date (review_date)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci""",
+            """CREATE TABLE IF NOT EXISTS calendar_observations (
+                id INT AUTO_INCREMENT PRIMARY KEY, source_event_id VARCHAR(255) NOT NULL,
+                event_date DATE NOT NULL, starts_at VARCHAR(40) NULL, ends_at VARCHAR(40) NULL,
+                category VARCHAR(32) NULL, title VARCHAR(300) NULL, received_at DATETIME NOT NULL,
+                updated_at DATETIME NOT NULL, UNIQUE KEY uq_calendar_source_event (source_event_id),
+                INDEX idx_calendar_event_date (event_date)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"""
+        ]
+        for sql in statements:
+            self._execute_query(sql, fetch=False)
     
     def _get_connection(self):
         """获取数据库连接"""
@@ -133,9 +220,9 @@ class ProjectManagerMySQL:
                 status = 'archived'
             else:
                 # 如果直接传入状态值
-                status = table_name_or_path if table_name_or_path in ['concept', 'active', 'archived'] else None
+                status = table_name_or_path if table_name_or_path in ['concept', 'active', 'paused', 'archived'] else None
         else:
-            status = table_name_or_path if table_name_or_path in ['concept', 'active', 'archived'] else None
+            status = table_name_or_path if table_name_or_path in ['concept', 'active', 'paused', 'archived'] else None
         
         if status is None:
             return [] if page is None else {'items': [], 'total': 0, 'page': 1, 'per_page': per_page or 10, 'pages': 0}
@@ -157,6 +244,12 @@ class ProjectManagerMySQL:
                 SELECT * FROM projects 
                 WHERE status = 'active' 
                 ORDER BY created_at DESC
+            """
+        elif status == 'paused':
+            base_sql = """
+                SELECT * FROM projects
+                WHERE status = 'paused'
+                ORDER BY wake_at ASC, updated_at DESC
             """
         elif status == 'archived':
             base_sql = """
@@ -183,25 +276,17 @@ class ProjectManagerMySQL:
             item = dict(row)
             project_id = item['id']
             
-            # 查询进度记录（统一使用progress_notes表）
-            progress_sql = """
-                SELECT created_at, note
-                FROM progress_notes
-                WHERE project_id = %s
-                ORDER BY created_at ASC
-            """
-            progress_rows = self._execute_query(progress_sql, (project_id,))
             item['progress_notes'] = []
-            for p_row in progress_rows:
-                created_at = p_row['created_at']
-                if isinstance(created_at, datetime):
-                    date_str = created_at.strftime('%Y-%m-%d %H:%M:%S')
-                else:
-                    date_str = str(created_at)
-                item['progress_notes'].append({
-                    'date': date_str,
-                    'note': p_row['note']
-                })
+            # 列表页面不展示进度，分页时跳过逐项目查询。
+            if page is None:
+                progress_rows = self._execute_query("""
+                    SELECT created_at, note FROM progress_notes
+                    WHERE project_id = %s ORDER BY created_at ASC
+                """, (project_id,))
+                for p_row in progress_rows:
+                    created_at = p_row['created_at']
+                    date_str = created_at.strftime('%Y-%m-%d %H:%M:%S') if isinstance(created_at, datetime) else str(created_at)
+                    item['progress_notes'].append({'date': date_str, 'note': p_row['note']})
             
             # 转换Decimal类型为float（用于JSON序列化）
             for key, value in item.items():
@@ -271,8 +356,14 @@ class ProjectManagerMySQL:
                         idea_text: str = "", 
                         goal: str = "", 
                         budget: float = 0.0,
-                        duration_days: int = 21):
+                        duration_days: int = 7,
+                        next_action: str = ""):
         """从孵化池启动实验，或直接创建新实验"""
+        active_count = self._execute_query(
+            "SELECT COUNT(*) AS total FROM projects WHERE status = 'active'"
+        )[0]['total']
+        if active_count >= 3:
+            raise ValueError('同时最多进行 3 个实验，请先暂停或结束一个')
         now = datetime.now()
         start_date = now
         end_date = start_date + timedelta(days=duration_days)
@@ -289,14 +380,14 @@ class ProjectManagerMySQL:
             # 更新状态从 'concept' 到 'active'，保留notes字段
             sql = """
                 UPDATE projects 
-                SET idea = %s, notes = %s, goal = %s, budget = %s, start_date = %s, end_date = %s, 
-                    duration_days = %s, status = 'active', updated_at = %s
+                SET idea = %s, notes = %s, goal = %s, budget = %s, start_date = %s, end_date = %s,
+                    duration_days = %s, next_action = %s, status = 'active', updated_at = %s
                 WHERE id = %s
             """
             self._execute_query(
                 sql,
-                (idea_text, notes, goal, budget, start_date.date(), end_date.date(), 
-                 duration_days, now, idea_id),
+                (idea_text, notes, goal, budget, start_date.date(), end_date.date(),
+                 duration_days, next_action, now, idea_id),
                 fetch=False
             )
             exp_id = idea_id
@@ -305,20 +396,20 @@ class ProjectManagerMySQL:
             # 直接创建新实验
             sql = """
                 INSERT INTO projects 
-                (idea, goal, budget, start_date, end_date, duration_days, status, created_at, updated_at)
-                VALUES (%s, %s, %s, %s, %s, %s, 'active', %s, %s)
+                (idea, goal, budget, start_date, end_date, duration_days, next_action, status, created_at, updated_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, 'active', %s, %s)
             """
             exp_id = self._execute_query(
                 sql,
-                (idea_text, goal, budget, start_date.date(), end_date.date(), 
-                 duration_days, now, now),
+                (idea_text, goal, budget, start_date.date(), end_date.date(),
+                 duration_days, next_action, now, now),
                 fetch=False
             )
             logger.info(f"成功创建新实验，ID: {exp_id}")
         
         return exp_id
     
-    def add_progress_note(self, experiment_id: int, note: str):
+    def add_progress_note(self, experiment_id: int, note: str, next_action: str = ""):
         """为实验添加进度记录"""
         # 检查实验是否存在且状态为active
         sql = "SELECT id FROM projects WHERE id = %s AND status = 'active'"
@@ -331,7 +422,238 @@ class ProjectManagerMySQL:
             VALUES (%s, %s, %s)
         """
         self._execute_query(sql, (experiment_id, note, datetime.now()), fetch=False)
+        self._execute_query(
+            "UPDATE projects SET last_progress_at = %s, next_action = COALESCE(NULLIF(%s, ''), next_action), updated_at = %s WHERE id = %s",
+            (datetime.now(), next_action, datetime.now(), experiment_id),
+            fetch=False
+        )
         logger.info(f"成功为实验 {experiment_id} 添加进度记录")
+
+    def get_today(self):
+        """返回今天最值得推进的项目和轻量概览。"""
+        active = self._execute_query("""
+            SELECT * FROM projects WHERE status = 'active'
+            ORDER BY COALESCE(last_progress_at, start_date, created_at) ASC, updated_at ASC
+        """)
+        paused = self._execute_query("""
+            SELECT * FROM projects WHERE status = 'paused'
+            ORDER BY wake_at ASC, updated_at DESC
+        """)
+        focus = active[0] if active else None
+        if focus:
+            progress = self._execute_query("""
+                SELECT created_at, note FROM progress_notes
+                WHERE project_id = %s ORDER BY created_at DESC LIMIT 3
+            """, (focus['id'],))
+            focus = dict(focus)
+            focus['recent_progress'] = progress
+        due_paused = [item for item in paused if item.get('wake_at') and item['wake_at'] <= datetime.now().date()]
+        return {
+            'focus': focus,
+            'active_count': len(active),
+            'active': active,
+            'paused_count': len(paused),
+            'due_paused': due_paused[:3],
+            'life_coach': self.get_life_coach_today()
+        }
+
+    def get_life_coach_today(self):
+        """返回当天三个现实行动和晚间回顾。"""
+        today = datetime.now().date()
+        actions = self._execute_query("""
+            SELECT id,action_date,category,title,status,result_note,business_experiment_id,
+                   business_checkin_id,created_at,updated_at
+            FROM life_actions WHERE action_date=%s
+            ORDER BY FIELD(category,'world','relationship','business_external')
+        """, (today,))
+        reviews = self._execute_query("""
+            SELECT id,review_date,location_scope,low_stimulation_bucket,day_note,completed_at
+            FROM daily_reviews WHERE review_date=%s LIMIT 1
+        """, (today,))
+        business = self._execute_query(
+            "SELECT id,name FROM business_experiments WHERE status='active' ORDER BY id DESC LIMIT 1"
+        )
+        calendar = self._execute_query("""
+            SELECT COUNT(*) AS event_count, MAX(updated_at) AS synced_at
+            FROM calendar_observations WHERE event_date=%s
+        """, (today,))[0]
+        return {
+            'date': today,
+            'actions': actions,
+            'review': reviews[0] if reviews else None,
+            'business_experiment': business[0] if business else None,
+            'calendar': calendar,
+            'week': self.get_life_week()
+        }
+
+    def get_life_week(self):
+        """返回近七天仅基于用户确认的行动事实。"""
+        end_date = datetime.now().date()
+        start_date = end_date - timedelta(days=6)
+        action_rows = self._execute_query("""
+            SELECT category, COUNT(*) AS completed_count
+            FROM life_actions
+            WHERE action_date BETWEEN %s AND %s AND status='completed'
+            GROUP BY category
+        """, (start_date, end_date))
+        completed = {row['category']: row['completed_count'] for row in action_rows}
+        review = self._execute_query("""
+            SELECT COUNT(*) AS review_days,
+                COALESCE(SUM(location_scope='beyond_two_points'),0) AS outside_days
+            FROM daily_reviews WHERE review_date BETWEEN %s AND %s
+        """, (start_date, end_date))[0]
+        return {
+            'start_date': start_date,
+            'end_date': end_date,
+            'review_days': review['review_days'],
+            'outside_days': review['outside_days'],
+            'world_completed': completed.get('world', 0),
+            'relationship_completed': completed.get('relationship', 0),
+            'business_external_completed': completed.get('business_external', 0),
+        }
+
+    def upsert_calendar_observations(self, events):
+        """写入快捷指令提交的选定日历事件，只保留首版需要的字段。"""
+        now = datetime.now()
+        conn = self._get_connection()
+        try:
+            with conn.cursor() as cursor:
+                for event in events:
+                    cursor.execute("""
+                        INSERT INTO calendar_observations
+                            (source_event_id,event_date,starts_at,ends_at,category,title,received_at,updated_at)
+                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+                        ON DUPLICATE KEY UPDATE event_date=VALUES(event_date),starts_at=VALUES(starts_at),
+                            ends_at=VALUES(ends_at),category=VALUES(category),title=VALUES(title),
+                            updated_at=VALUES(updated_at)
+                    """, (
+                        event['id'], event['date'], event.get('start'), event.get('end'),
+                        event.get('category'), event.get('title'), now, now
+                    ))
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def save_life_actions(self, actions):
+        """以日期和类别幂等保存当天行动，并重置被改写行动的确认结果。"""
+        now = datetime.now()
+        today = now.date()
+        if self._execute_query("SELECT id FROM daily_reviews WHERE review_date=%s LIMIT 1", (today,)):
+            raise ValueError('今天已经完成晚间确认，行动计划不再修改；你仍可以修正确认结果')
+        business = self._execute_query(
+            "SELECT id FROM business_experiments WHERE status='active' ORDER BY id DESC LIMIT 1"
+        )
+        business_id = business[0]['id'] if business else None
+        conn = self._get_connection()
+        try:
+            with conn.cursor() as cursor:
+                for action in actions:
+                    linked_business_id = business_id if action['category'] == 'business_external' else None
+                    cursor.execute("""
+                        INSERT INTO life_actions
+                            (action_date,category,title,status,business_experiment_id,created_at,updated_at)
+                        VALUES (%s,%s,%s,'planned',%s,%s,%s)
+                        ON DUPLICATE KEY UPDATE
+                            status=IF(title=VALUES(title),status,'planned'),
+                            result_note=IF(title=VALUES(title),result_note,NULL),
+                            business_checkin_id=IF(title=VALUES(title),business_checkin_id,NULL),
+                            title=VALUES(title),business_experiment_id=VALUES(business_experiment_id),
+                            updated_at=VALUES(updated_at)
+                    """, (today, action['category'], action['title'], linked_business_id, now, now))
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+        return self.get_life_coach_today()
+
+    def save_life_review(self, results, location_scope, low_stimulation_bucket, day_note):
+        """原子保存晚间回顾；商业行动完成时幂等写入90天实验事实。"""
+        now = datetime.now()
+        today = now.date()
+        conn = self._get_connection()
+        try:
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    "SELECT * FROM life_actions WHERE action_date=%s FOR UPDATE", (today,)
+                )
+                stored = {row['category']: row for row in cursor.fetchall()}
+                if set(stored) != {'world', 'relationship', 'business_external'}:
+                    raise ValueError('请先写下今天的三个现实行动')
+
+                for result in results:
+                    action = stored[result['category']]
+                    checkin_id = action.get('business_checkin_id')
+                    if result['category'] == 'business_external' and result['status'] == 'completed':
+                        evidence = f"[现实行动] {action['title']}"
+                        if result['note']:
+                            evidence += f"；{result['note']}"
+                        if checkin_id:
+                            cursor.execute(
+                                "UPDATE business_checkins SET evidence=%s WHERE id=%s",
+                                (evidence, checkin_id)
+                            )
+                        elif action.get('business_experiment_id'):
+                            cursor.execute("""
+                                INSERT INTO business_checkins
+                                    (experiment_id,checkin_date,contacts,interviews,offers,paid_customers,
+                                     revenue,evidence,next_action,created_at)
+                                VALUES (%s,%s,0,0,0,0,0,%s,'',%s)
+                            """, (action['business_experiment_id'], today, evidence, now))
+                            checkin_id = cursor.lastrowid
+                    elif result['category'] == 'business_external' and checkin_id:
+                        cursor.execute("DELETE FROM business_checkins WHERE id=%s", (checkin_id,))
+                        checkin_id = None
+                    cursor.execute("""
+                        UPDATE life_actions SET status=%s,result_note=%s,business_checkin_id=%s,updated_at=%s
+                        WHERE id=%s
+                    """, (result['status'], result['note'] or None, checkin_id, now, action['id']))
+
+                cursor.execute("""
+                    INSERT INTO daily_reviews
+                        (review_date,location_scope,low_stimulation_bucket,day_note,completed_at,created_at,updated_at)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s)
+                    ON DUPLICATE KEY UPDATE location_scope=VALUES(location_scope),
+                        low_stimulation_bucket=VALUES(low_stimulation_bucket),day_note=VALUES(day_note),
+                        completed_at=VALUES(completed_at),updated_at=VALUES(updated_at)
+                """, (today, location_scope, low_stimulation_bucket, day_note or None, now, now, now))
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+        return self.get_life_coach_today()
+
+    def change_experiment_state(self, experiment_id: int, action: str,
+                                wake_at=None, conclusion: str = ""):
+        now = datetime.now()
+        if action == 'pause':
+            self._execute_query(
+                "UPDATE projects SET status = 'paused', wake_at = %s, updated_at = %s WHERE id = %s AND status = 'active'",
+                (wake_at, now, experiment_id), fetch=False
+            )
+        elif action == 'resume':
+            active_count = self._execute_query(
+                "SELECT COUNT(*) AS total FROM projects WHERE status = 'active'"
+            )[0]['total']
+            if active_count >= 3:
+                raise ValueError('同时最多进行 3 个实验，请先暂停或结束一个')
+            self._execute_query(
+                "UPDATE projects SET status = 'active', wake_at = NULL, updated_at = %s WHERE id = %s AND status = 'paused'",
+                (now, experiment_id), fetch=False
+            )
+        elif action == 'drop':
+            self._execute_query("""
+                UPDATE projects SET status = 'archived', outcome = 'dropped', conclusion = %s,
+                    completed_at = %s, updated_at = %s WHERE id = %s AND status IN ('active', 'paused')
+            """, (conclusion, now, now, experiment_id), fetch=False)
+        else:
+            raise ValueError('不支持的状态操作')
     
     def complete_experiment(self, experiment_id: int, 
                            skill_learned: str = "",
@@ -352,7 +674,7 @@ class ProjectManagerMySQL:
         completed_at = datetime.now()
         sql = """
             UPDATE projects 
-            SET status = 'archived', completed_at = %s, 
+            SET status = 'archived', completed_at = %s, outcome = 'completed',
                 skill_learned = %s, experience = %s, connection = %s,
                 updated_at = %s
             WHERE id = %s
@@ -414,3 +736,74 @@ class ProjectManagerMySQL:
                 'archive_count': 0,
                 'total_explored': 0
             }
+
+    # ========== 90天商业验证 ==========
+    def create_business_experiment(self, name, customer, pain, offer_text, price,
+                                   target_customers=10, target_revenue=5000):
+        if self._execute_query("SELECT id FROM business_experiments WHERE status='active' LIMIT 1"):
+            raise ValueError('同时只能进行一个90天商业实验，请先对当前实验做出判断')
+        now = datetime.now()
+        return self._execute_query("""
+            INSERT INTO business_experiments
+            (name,customer,pain,offer_text,price,target_customers,target_revenue,start_date,end_date,status,created_at,updated_at)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'active',%s,%s)
+        """, (name, customer, pain, offer_text, price, target_customers, target_revenue,
+              now.date(), (now + timedelta(days=90)).date(), now, now), fetch=False)
+
+    def update_business_experiment(self, experiment_id, name, customer, pain, offer_text,
+                                   price, target_customers, target_revenue):
+        if not self._execute_query("SELECT id FROM business_experiments WHERE id=%s", (experiment_id,)):
+            raise ValueError('未找到这个90天验证项目')
+        self._execute_query("""
+            UPDATE business_experiments SET name=%s,customer=%s,pain=%s,offer_text=%s,
+                price=%s,target_customers=%s,target_revenue=%s,updated_at=%s WHERE id=%s
+        """, (name, customer, pain, offer_text, price, target_customers,
+              target_revenue, datetime.now(), experiment_id), fetch=False)
+
+    def delete_business_experiment(self, experiment_id):
+        if not self._execute_query("SELECT id FROM business_experiments WHERE id=%s", (experiment_id,)):
+            raise ValueError('未找到这个90天验证项目')
+        self._execute_query("DELETE FROM business_experiments WHERE id=%s", (experiment_id,), fetch=False)
+
+    def add_business_checkin(self, experiment_id, contacts, interviews, offers,
+                             paid_customers, revenue, evidence, next_action):
+        if not self._execute_query("SELECT id FROM business_experiments WHERE id=%s AND status='active'", (experiment_id,)):
+            raise ValueError('未找到进行中的商业实验')
+        now = datetime.now()
+        return self._execute_query("""
+            INSERT INTO business_checkins
+            (experiment_id,checkin_date,contacts,interviews,offers,paid_customers,revenue,evidence,next_action,created_at)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+        """, (experiment_id, now.date(), contacts, interviews, offers, paid_customers,
+              revenue, evidence, next_action, now), fetch=False)
+
+    def add_business_review(self, experiment_id, repeated_pain, customer_behavior,
+                            biggest_risk, next_test, decision):
+        now = datetime.now()
+        self._execute_query("""
+            INSERT INTO business_reviews
+            (experiment_id,review_date,repeated_pain,customer_behavior,biggest_risk,next_test,decision,created_at)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+        """, (experiment_id, now.date(), repeated_pain, customer_behavior, biggest_risk,
+              next_test, decision, now), fetch=False)
+        status = 'closed' if decision == 'stop' else 'active'
+        self._execute_query("UPDATE business_experiments SET status=%s,decision=%s,updated_at=%s WHERE id=%s",
+                            (status, decision, now, experiment_id), fetch=False)
+
+    def get_business_dashboard(self):
+        rows = self._execute_query("SELECT * FROM business_experiments WHERE status='active' ORDER BY id DESC LIMIT 1")
+        current = rows[0] if rows else None
+        history = self._execute_query("SELECT * FROM business_experiments WHERE status='closed' ORDER BY updated_at DESC LIMIT 10")
+        if not current:
+            return {'current': None, 'history': history}
+        totals = self._execute_query("""
+            SELECT COALESCE(SUM(contacts),0) contacts, COALESCE(SUM(interviews),0) interviews,
+                   COALESCE(SUM(offers),0) offers, COALESCE(SUM(paid_customers),0) paid_customers,
+                   COALESCE(SUM(revenue),0) revenue, COUNT(DISTINCT checkin_date) checkin_days
+            FROM business_checkins WHERE experiment_id=%s
+        """, (current['id'],))[0]
+        recent = self._execute_query("SELECT * FROM business_checkins WHERE experiment_id=%s ORDER BY id DESC LIMIT 7", (current['id'],))
+        reviews = self._execute_query("SELECT * FROM business_reviews WHERE experiment_id=%s ORDER BY id DESC LIMIT 4", (current['id'],))
+        current = dict(current)
+        current['days_left'] = max(0, (current['end_date'] - datetime.now().date()).days)
+        return {'current': current, 'totals': totals, 'recent': recent, 'reviews': reviews, 'history': history}

@@ -2,29 +2,24 @@
 component: scf
 name: flask-app
 inputs:
-  name: flask-app
-  src: ./
+  name: flask_jefy6b
+  src: ./.serverless/package_20260819
   handler: app.app
   runtime: Python3.6
-  region: ap-guangzhou
+  type: web
+  region: ap-hongkong
   description: Flask应用
   memorySize: 256
   timeout: 60
   environment:
     variables:
       FLASK_ENV: production
-  events:
-    - apigw:
-        parameters:
-          protocols:
-            - http
-            - https
-          serviceName: serverless
-          description: Flask API Gateway
-          environment: release
-          endpoints:
-            - path: /
-              method: ANY
-            - path: /{path+}
-              method: ANY
+      MYSQL_HOST: ${env:MYSQL_HOST}
+      MYSQL_PORT: ${env:MYSQL_PORT}
+      MYSQL_USER: ${env:MYSQL_USER}
+      MYSQL_PASSWORD: ${env:MYSQL_PASSWORD}
+      MYSQL_DATABASE: ${env:MYSQL_DATABASE}
+      GARMIN_LIFE_CONTEXT_URL: ${env:GARMIN_LIFE_CONTEXT_URL}
+      GARMIN_LIFE_CONTEXT_API_KEY: ${env:GARMIN_LIFE_CONTEXT_API_KEY}
+      LIFE_SHORTCUT_TOKEN: ${env:LIFE_SHORTCUT_TOKEN}
 
