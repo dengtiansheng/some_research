@@ -94,7 +94,7 @@ class ProjectManagerMySQL:
             self._execute_query(sql, fetch=False)
 
     def _ensure_life_coach_tables(self):
-        """创建行动教练首版数据表。"""
+        """创建行动教练数据表（周期目标 + 不定时验收记录 + 日历候选）。"""
         statements = [
             """CREATE TABLE IF NOT EXISTS life_actions (
                 id INT AUTO_INCREMENT PRIMARY KEY, action_date DATE NOT NULL,
@@ -119,10 +119,42 @@ class ProjectManagerMySQL:
                 category VARCHAR(32) NULL, title VARCHAR(300) NULL, received_at DATETIME NOT NULL,
                 updated_at DATETIME NOT NULL, UNIQUE KEY uq_calendar_source_event (source_event_id),
                 INDEX idx_calendar_event_date (event_date)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci""",
+            """CREATE TABLE IF NOT EXISTS life_periods (
+                id INT AUTO_INCREMENT PRIMARY KEY, start_date DATE NOT NULL, end_date DATE NOT NULL,
+                world_target INT NOT NULL DEFAULT 0, relationship_target INT NOT NULL DEFAULT 0,
+                business_external_target INT NOT NULL DEFAULT 0, status VARCHAR(20) NOT NULL DEFAULT 'active',
+                note TEXT, created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL,
+                INDEX idx_life_period_status (status),
+                INDEX idx_life_period_dates (start_date, end_date)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci""",
+            """CREATE TABLE IF NOT EXISTS life_action_records (
+                id INT AUTO_INCREMENT PRIMARY KEY, period_id INT NOT NULL,
+                category VARCHAR(32) NOT NULL, title VARCHAR(300) NOT NULL,
+                source VARCHAR(20) NOT NULL DEFAULT 'manual',
+                calendar_observation_id INT NULL, note TEXT, business_checkin_id INT NULL,
+                completed_at DATETIME NOT NULL, created_at DATETIME NOT NULL,
+                FOREIGN KEY (period_id) REFERENCES life_periods(id) ON DELETE CASCADE,
+                INDEX idx_life_record_period (period_id),
+                INDEX idx_life_record_category (category)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"""
         ]
         for sql in statements:
             self._execute_query(sql, fetch=False)
+        self._ensure_calendar_acknowledged_column()
+
+    def _ensure_calendar_acknowledged_column(self):
+        """为日历观察补上“已确认为完成”标记列（幂等）。"""
+        rows = self._execute_query(
+            "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=%s "
+            "AND TABLE_NAME='calendar_observations' AND COLUMN_NAME='acknowledged_at'",
+            (self.database,)
+        )
+        if not rows:
+            self._execute_query(
+                "ALTER TABLE calendar_observations ADD COLUMN acknowledged_at DATETIME NULL",
+                fetch=False
+            )
     
     def _get_connection(self):
         """获取数据库连接"""
@@ -454,63 +486,171 @@ class ProjectManagerMySQL:
             'active': active,
             'paused_count': len(paused),
             'due_paused': due_paused[:3],
-            'life_coach': self.get_life_coach_today()
+            'life_coach': self.get_life_coach()
         }
 
-    def get_life_coach_today(self):
-        """返回当天三个现实行动和晚间回顾。"""
-        today = datetime.now().date()
-        actions = self._execute_query("""
-            SELECT id,action_date,category,title,status,result_note,business_experiment_id,
-                   business_checkin_id,created_at,updated_at
-            FROM life_actions WHERE action_date=%s
-            ORDER BY FIELD(category,'world','relationship','business_external')
-        """, (today,))
-        reviews = self._execute_query("""
-            SELECT id,review_date,location_scope,low_stimulation_bucket,day_note,completed_at
-            FROM daily_reviews WHERE review_date=%s LIMIT 1
-        """, (today,))
-        business = self._execute_query(
-            "SELECT id,name FROM business_experiments WHERE status='active' ORDER BY id DESC LIMIT 1"
+    def get_life_coach(self):
+        """返回行动教练概览：进行中的周期、进度、最近验收记录与日历候选。"""
+        rows = self._execute_query(
+            "SELECT * FROM life_periods WHERE status='active' ORDER BY id DESC LIMIT 1"
         )
-        calendar = self._execute_query("""
-            SELECT COUNT(*) AS event_count, MAX(updated_at) AS synced_at
-            FROM calendar_observations WHERE event_date=%s
-        """, (today,))[0]
-        return {
-            'date': today,
-            'actions': actions,
-            'review': reviews[0] if reviews else None,
-            'business_experiment': business[0] if business else None,
-            'calendar': calendar,
-            'week': self.get_life_week()
+        active = rows[0] if rows else None
+        result = {
+            'active_period': active,
+            'progress': {'world': 0, 'relationship': 0, 'business_external': 0},
+            'recent_records': [],
+            'calendar': {'event_count': 0, 'counts': {'world': 0, 'relationship': 0, 'business_external': 0}, 'candidates': []},
         }
+        if not active:
+            return result
+        counts = self._execute_query("""
+            SELECT category, COUNT(*) AS total FROM life_action_records
+            WHERE period_id=%s GROUP BY category
+        """, (active['id'],))
+        for row in counts:
+            result['progress'][row['category']] = row['total']
+        records = self._execute_query("""
+            SELECT r.id,r.period_id,r.category,r.title,r.source,r.calendar_observation_id,
+                   r.note,r.business_checkin_id,r.completed_at,p.start_date,p.end_date
+            FROM life_action_records r JOIN life_periods p ON p.id=r.period_id
+            ORDER BY r.id DESC LIMIT 10
+        """)
+        result['recent_records'] = records
+        result['calendar'] = self.get_calendar_candidates(active['start_date'], active['end_date'])
+        return result
 
-    def get_life_week(self):
-        """返回近七天仅基于用户确认的行动事实。"""
-        end_date = datetime.now().date()
-        start_date = end_date - timedelta(days=6)
-        action_rows = self._execute_query("""
-            SELECT category, COUNT(*) AS completed_count
-            FROM life_actions
-            WHERE action_date BETWEEN %s AND %s AND status='completed'
-            GROUP BY category
-        """, (start_date, end_date))
-        completed = {row['category']: row['completed_count'] for row in action_rows}
-        review = self._execute_query("""
-            SELECT COUNT(*) AS review_days,
-                COALESCE(SUM(location_scope='beyond_two_points'),0) AS outside_days
-            FROM daily_reviews WHERE review_date BETWEEN %s AND %s
-        """, (start_date, end_date))[0]
-        return {
-            'start_date': start_date,
-            'end_date': end_date,
-            'review_days': review['review_days'],
-            'outside_days': review['outside_days'],
-            'world_completed': completed.get('world', 0),
-            'relationship_completed': completed.get('relationship', 0),
-            'business_external_completed': completed.get('business_external', 0),
-        }
+    def get_calendar_candidates(self, start_date, end_date):
+        """返回日期范围内的未确认日历事件（按类别计数 + 列表）。"""
+        allowed = ('world', 'relationship', 'business_external')
+        rows = self._execute_query("""
+            SELECT id,event_date,starts_at,ends_at,category,title
+            FROM calendar_observations
+            WHERE event_date BETWEEN %s AND %s AND category IN (%s,%s,%s) AND acknowledged_at IS NULL
+            ORDER BY event_date, starts_at, id
+        """, (start_date, end_date) + allowed)
+        counts = {'world': 0, 'relationship': 0, 'business_external': 0}
+        for row in rows:
+            if row['category'] in counts:
+                counts[row['category']] += 1
+        return {'event_count': len(rows), 'counts': counts, 'candidates': rows}
+
+    def create_life_period(self, start_date, end_date, targets, note=''):
+        """新建一个行动周期；同一时间只保留一个进行中的周期。"""
+        if start_date > end_date:
+            raise ValueError('周期开始日期不能晚于结束日期')
+        now = datetime.now()
+        self._execute_query(
+            "UPDATE life_periods SET status='archived', updated_at=%s WHERE status='active'",
+            (now,), fetch=False
+        )
+        return self._execute_query("""
+            INSERT INTO life_periods
+            (start_date,end_date,world_target,relationship_target,business_external_target,
+             status,note,created_at,updated_at)
+            VALUES (%s,%s,%s,%s,%s,'active',%s,%s,%s)
+        """, (start_date, end_date, targets['world'], targets['relationship'],
+              targets['business_external'], note or None, now, now), fetch=False)
+
+    def update_life_period(self, period_id, start_date, end_date, targets, note=''):
+        """修改周期起止日期、目标数量或备注。"""
+        if start_date > end_date:
+            raise ValueError('周期开始日期不能晚于结束日期')
+        self._execute_query("""
+            UPDATE life_periods SET start_date=%s,end_date=%s,world_target=%s,
+                relationship_target=%s,business_external_target=%s,note=%s,updated_at=%s
+            WHERE id=%s
+        """, (start_date, end_date, targets['world'], targets['relationship'],
+              targets['business_external'], note or None, datetime.now(), period_id), fetch=False)
+
+    def add_life_record(self, category, title='', note='', date_str=None,
+                        calendar_observation_id=None):
+        """不定时验收：为当前周期记录一次完成（可关联日历候选）。"""
+        allowed = ('world', 'relationship', 'business_external')
+        if category not in allowed:
+            raise ValueError('不支持的行动类别')
+        active = self._execute_query(
+            "SELECT * FROM life_periods WHERE status='active' ORDER BY id DESC LIMIT 1"
+        )
+        if not active:
+            raise ValueError('还没有进行中的行动周期，先规划一个')
+        active = active[0]
+        now = datetime.now()
+        completed_at = now
+        source = 'manual'
+        calendar_title = None
+        if calendar_observation_id:
+            rows = self._execute_query("""
+                SELECT id,event_date,category,title FROM calendar_observations
+                WHERE id=%s AND acknowledged_at IS NULL
+            """, (calendar_observation_id,))
+            if not rows:
+                raise ValueError('这条日历事件不存在或已经记录过')
+            event = rows[0]
+            if not (active['start_date'] <= event['event_date'] <= active['end_date']):
+                raise ValueError('这条日历事件不在当前周期内')
+            if event['category'] != category:
+                raise ValueError('日历事件的类别与所选类别不一致')
+            calendar_title = event['title']
+            source = 'calendar'
+            completed_at = datetime.combine(event['event_date'], now.time())
+            self._execute_query(
+                "UPDATE calendar_observations SET acknowledged_at=%s WHERE id=%s",
+                (now, calendar_observation_id), fetch=False
+            )
+        elif date_str:
+            try:
+                completed_date = datetime.strptime(date_str, '%Y-%m-%d').date()
+            except ValueError:
+                raise ValueError('完成日期格式应为 YYYY-MM-DD')
+            completed_at = datetime.combine(completed_date, now.time())
+        final_title = (title or calendar_title or '').strip()
+        if not final_title:
+            raise ValueError('请描述这次行动')
+        if len(final_title) > 300:
+            raise ValueError('行动描述不能超过300字')
+
+        checkin_id = None
+        if category == 'business_external':
+            business = self._execute_query(
+                "SELECT id,name FROM business_experiments WHERE status='active' ORDER BY id DESC LIMIT 1"
+            )
+            if business:
+                evidence = f"[现实行动] {final_title}"
+                if note.strip():
+                    evidence += f"；{note.strip()}"
+                checkin_id = self._execute_query("""
+                    INSERT INTO business_checkins
+                    (experiment_id,checkin_date,contacts,interviews,offers,paid_customers,
+                     revenue,evidence,next_action,created_at)
+                    VALUES (%s,%s,0,0,0,0,0,%s,'',%s)
+                """, (business[0]['id'], completed_at.date(), evidence, now), fetch=False)
+        return self._execute_query("""
+            INSERT INTO life_action_records
+            (period_id,category,title,source,calendar_observation_id,note,business_checkin_id,
+             completed_at,created_at)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+        """, (active['id'], category, final_title, source, calendar_observation_id,
+              note.strip() or None, checkin_id, completed_at, now), fetch=False)
+
+    def delete_life_record(self, record_id):
+        """撤销一条验收记录；恢复日历候选并删除关联的商业打卡。"""
+        rows = self._execute_query("SELECT * FROM life_action_records WHERE id=%s", (record_id,))
+        if not rows:
+            raise ValueError('这条记录不存在或已删除')
+        record = rows[0]
+        if record.get('calendar_observation_id'):
+            self._execute_query(
+                "UPDATE calendar_observations SET acknowledged_at=NULL WHERE id=%s",
+                (record['calendar_observation_id'],), fetch=False
+            )
+        if record.get('business_checkin_id'):
+            self._execute_query(
+                "DELETE FROM business_checkins WHERE id=%s",
+                (record['business_checkin_id'],), fetch=False
+            )
+        self._execute_query(
+            "DELETE FROM life_action_records WHERE id=%s", (record_id,), fetch=False
+        )
 
     def upsert_calendar_observations(self, events):
         """写入快捷指令提交的选定日历事件，只保留首版需要的字段。"""
@@ -536,98 +676,6 @@ class ProjectManagerMySQL:
             raise
         finally:
             conn.close()
-
-    def save_life_actions(self, actions):
-        """以日期和类别幂等保存当天行动，并重置被改写行动的确认结果。"""
-        now = datetime.now()
-        today = now.date()
-        if self._execute_query("SELECT id FROM daily_reviews WHERE review_date=%s LIMIT 1", (today,)):
-            raise ValueError('今天已经完成晚间确认，行动计划不再修改；你仍可以修正确认结果')
-        business = self._execute_query(
-            "SELECT id FROM business_experiments WHERE status='active' ORDER BY id DESC LIMIT 1"
-        )
-        business_id = business[0]['id'] if business else None
-        conn = self._get_connection()
-        try:
-            with conn.cursor() as cursor:
-                for action in actions:
-                    linked_business_id = business_id if action['category'] == 'business_external' else None
-                    cursor.execute("""
-                        INSERT INTO life_actions
-                            (action_date,category,title,status,business_experiment_id,created_at,updated_at)
-                        VALUES (%s,%s,%s,'planned',%s,%s,%s)
-                        ON DUPLICATE KEY UPDATE
-                            status=IF(title=VALUES(title),status,'planned'),
-                            result_note=IF(title=VALUES(title),result_note,NULL),
-                            business_checkin_id=IF(title=VALUES(title),business_checkin_id,NULL),
-                            title=VALUES(title),business_experiment_id=VALUES(business_experiment_id),
-                            updated_at=VALUES(updated_at)
-                    """, (today, action['category'], action['title'], linked_business_id, now, now))
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
-        return self.get_life_coach_today()
-
-    def save_life_review(self, results, location_scope, low_stimulation_bucket, day_note):
-        """原子保存晚间回顾；商业行动完成时幂等写入90天实验事实。"""
-        now = datetime.now()
-        today = now.date()
-        conn = self._get_connection()
-        try:
-            with conn.cursor() as cursor:
-                cursor.execute(
-                    "SELECT * FROM life_actions WHERE action_date=%s FOR UPDATE", (today,)
-                )
-                stored = {row['category']: row for row in cursor.fetchall()}
-                if set(stored) != {'world', 'relationship', 'business_external'}:
-                    raise ValueError('请先写下今天的三个现实行动')
-
-                for result in results:
-                    action = stored[result['category']]
-                    checkin_id = action.get('business_checkin_id')
-                    if result['category'] == 'business_external' and result['status'] == 'completed':
-                        evidence = f"[现实行动] {action['title']}"
-                        if result['note']:
-                            evidence += f"；{result['note']}"
-                        if checkin_id:
-                            cursor.execute(
-                                "UPDATE business_checkins SET evidence=%s WHERE id=%s",
-                                (evidence, checkin_id)
-                            )
-                        elif action.get('business_experiment_id'):
-                            cursor.execute("""
-                                INSERT INTO business_checkins
-                                    (experiment_id,checkin_date,contacts,interviews,offers,paid_customers,
-                                     revenue,evidence,next_action,created_at)
-                                VALUES (%s,%s,0,0,0,0,0,%s,'',%s)
-                            """, (action['business_experiment_id'], today, evidence, now))
-                            checkin_id = cursor.lastrowid
-                    elif result['category'] == 'business_external' and checkin_id:
-                        cursor.execute("DELETE FROM business_checkins WHERE id=%s", (checkin_id,))
-                        checkin_id = None
-                    cursor.execute("""
-                        UPDATE life_actions SET status=%s,result_note=%s,business_checkin_id=%s,updated_at=%s
-                        WHERE id=%s
-                    """, (result['status'], result['note'] or None, checkin_id, now, action['id']))
-
-                cursor.execute("""
-                    INSERT INTO daily_reviews
-                        (review_date,location_scope,low_stimulation_bucket,day_note,completed_at,created_at,updated_at)
-                    VALUES (%s,%s,%s,%s,%s,%s,%s)
-                    ON DUPLICATE KEY UPDATE location_scope=VALUES(location_scope),
-                        low_stimulation_bucket=VALUES(low_stimulation_bucket),day_note=VALUES(day_note),
-                        completed_at=VALUES(completed_at),updated_at=VALUES(updated_at)
-                """, (today, location_scope, low_stimulation_bucket, day_note or None, now, now, now))
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
-        return self.get_life_coach_today()
 
     def change_experiment_state(self, experiment_id: int, action: str,
                                 wake_at=None, conclusion: str = ""):

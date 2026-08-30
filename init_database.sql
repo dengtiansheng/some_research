@@ -76,7 +76,7 @@ CREATE TABLE IF NOT EXISTS `business_reviews` (
     INDEX `idx_review_experiment_date` (`experiment_id`, `review_date`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 私人行动教练：每天三个现实行动
+-- 私人行动教练（旧版每日三行动，保留不再使用）
 CREATE TABLE IF NOT EXISTS `life_actions` (
     `id` INT AUTO_INCREMENT PRIMARY KEY, `action_date` DATE NOT NULL,
     `category` VARCHAR(32) NOT NULL, `title` VARCHAR(300) NOT NULL,
@@ -89,7 +89,7 @@ CREATE TABLE IF NOT EXISTS `life_actions` (
     FOREIGN KEY (`business_checkin_id`) REFERENCES `business_checkins`(`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 每天一次极简晚间回顾
+-- 私人行动教练（旧版每日晚间回顾，保留不再使用）
 CREATE TABLE IF NOT EXISTS `daily_reviews` (
     `id` INT AUTO_INCREMENT PRIMARY KEY, `review_date` DATE NOT NULL,
     `location_scope` VARCHAR(30) NOT NULL, `low_stimulation_bucket` VARCHAR(20) NOT NULL,
@@ -103,7 +103,29 @@ CREATE TABLE IF NOT EXISTS `calendar_observations` (
     `id` INT AUTO_INCREMENT PRIMARY KEY, `source_event_id` VARCHAR(255) NOT NULL,
     `event_date` DATE NOT NULL, `starts_at` VARCHAR(40) NULL, `ends_at` VARCHAR(40) NULL,
     `category` VARCHAR(32) NULL, `title` VARCHAR(300) NULL, `received_at` DATETIME NOT NULL,
-    `updated_at` DATETIME NOT NULL,
+    `updated_at` DATETIME NOT NULL, `acknowledged_at` DATETIME NULL COMMENT '已确认为完成的标记',
     UNIQUE KEY `uq_calendar_source_event` (`source_event_id`),
     INDEX `idx_calendar_event_date` (`event_date`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 行动教练：自定义周期目标（同一时间只保留一个 active）
+CREATE TABLE IF NOT EXISTS `life_periods` (
+    `id` INT AUTO_INCREMENT PRIMARY KEY, `start_date` DATE NOT NULL, `end_date` DATE NOT NULL,
+    `world_target` INT NOT NULL DEFAULT 0, `relationship_target` INT NOT NULL DEFAULT 0,
+    `business_external_target` INT NOT NULL DEFAULT 0, `status` VARCHAR(20) NOT NULL DEFAULT 'active',
+    `note` TEXT, `created_at` DATETIME NOT NULL, `updated_at` DATETIME NOT NULL,
+    INDEX `idx_life_period_status` (`status`),
+    INDEX `idx_life_period_dates` (`start_date`, `end_date`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 行动教练：不定时验收记录（一条即一次完成）
+CREATE TABLE IF NOT EXISTS `life_action_records` (
+    `id` INT AUTO_INCREMENT PRIMARY KEY, `period_id` INT NOT NULL,
+    `category` VARCHAR(32) NOT NULL, `title` VARCHAR(300) NOT NULL,
+    `source` VARCHAR(20) NOT NULL DEFAULT 'manual' COMMENT 'manual-手写, calendar-来自日历',
+    `calendar_observation_id` INT NULL, `note` TEXT, `business_checkin_id` INT NULL,
+    `completed_at` DATETIME NOT NULL, `created_at` DATETIME NOT NULL,
+    FOREIGN KEY (`period_id`) REFERENCES `life_periods`(`id`) ON DELETE CASCADE,
+    INDEX `idx_life_record_period` (`period_id`),
+    INDEX `idx_life_record_category` (`category`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

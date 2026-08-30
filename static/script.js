@@ -8,7 +8,10 @@ document.addEventListener('DOMContentLoaded', () => {
     bindForm('finish-form', submitFinish); bindForm('drop-form', submitDrop);
     bindForm('business-form', submitBusiness); bindForm('business-checkin-form', submitBusinessCheckin);
     bindForm('business-review-form', submitBusinessReview);
-    bindForm('life-review-form', submitLifeReview);
+    bindForm('life-record-form', submitLifeRecord); bindForm('life-period-form', submitLifePeriod);
+    document.getElementById('life-record-category').addEventListener('change', renderLifeCandidates);
+    document.getElementById('life-period-start').addEventListener('change', refreshPeriodCalendarHint);
+    document.getElementById('life-period-end').addEventListener('change', refreshPeriodCalendarHint);
     loadToday();
 });
 
@@ -30,7 +33,11 @@ function handleClick(event) {
     if (kind === 'delete-business') deleteBusiness(id);
     if (kind === 'business-checkin') { reset('business-checkin-form'); set('business-checkin-id', id); openDialog('business-checkin-dialog'); }
     if (kind === 'business-review') { reset('business-review-form'); set('business-review-id', id); openDialog('business-review-dialog'); }
-    if (kind === 'open-life-review') openLifeReview();
+    if (kind === 'open-life-record') openLifeRecord();
+    if (kind === 'open-life-period') openLifePeriod();
+    if (kind === 'edit-life-period') openLifePeriod(id);
+    if (kind === 'pick-life-calendar') pickLifeCalendar(event.target.closest('[data-action="pick-life-calendar"]'));
+    if (kind === 'undo-life-record') deleteLifeRecord(id);
 }
 
 function showTab(name) {
@@ -65,19 +72,23 @@ const lifeCategories = [
 ];
 
 function renderLifeCoach(data, health = state.healthContext) {
-    const actions = Object.fromEntries((data.actions || []).map(item => [item.category, item]));
-    const reviewed = Boolean(data.review);
-    document.getElementById('life-review-state').textContent = reviewed ? '今日已确认' : (data.actions?.length === 3 ? '等待晚间确认' : '尚未计划');
+    const el = document.getElementById('life-coach');
+    const period = data.active_period, progress = data.progress || {}, calendar = data.calendar || {}, records = data.recent_records || [];
+    document.getElementById('life-review-state').textContent = period ? `${formatDate(period.start_date)} → ${formatDate(period.end_date)}` : '未规划';
+    if (!period) {
+        el.innerHTML = `<div class="life-evidence">${healthSummary(health)}</div><div class="life-period-empty"><h3>还没有进行中的行动周期</h3><p>一次规划好未来一段时间的三个方向，之后不定时验收，不欠任何打卡。</p><button class="primary-button big" type="button" data-action="open-life-period">规划一个周期</button></div>`;
+        return;
+    }
+    const categoryInfo = key => lifeCategories.find(x => x.key === key) || { icon: '•', label: key };
     const cards = lifeCategories.map(item => {
-        const action = actions[item.key] || {};
-        const status = action.status === 'completed' ? '已完成' : action.status === 'skipped' ? '未完成' : '待行动';
-        return `<label class="life-action-card ${action.status || ''}"><span class="life-action-icon">${item.icon}</span><span class="life-action-copy"><b>${item.label}</b><small>${item.prompt}</small></span><span class="life-status">${status}</span><input id="life-action-${item.key}" maxlength="300" required value="${attr(action.title || '')}" placeholder="${attr(item.placeholder)}" ${reviewed ? 'disabled' : ''}></label>`;
+        const done = Number(progress[item.key] || 0), target = Number(period[`${item.key}_target`] || 0);
+        const pct = target > 0 ? Math.min(100, Math.round(done / target * 100)) : (done > 0 ? 100 : 0);
+        const status = target > 0 ? (done >= target ? '达标' : `还差 ${target - done} 次`) : (done ? `完成 ${done} 次` : '未设目标');
+        return `<div class="life-progress-card ${target > 0 && done >= target ? 'done' : ''}"><span class="life-action-icon">${item.icon}</span><div class="life-progress-copy"><b>${item.label}</b><small>${item.prompt}</small></div><div class="life-progress-track"><i><b style="width:${pct}%"></b></i><span>${done} / ${target}</span></div><em>${status}</em></div>`;
     }).join('');
-    const businessHint = data.business_experiment ? `完成商业行动后，将自动记入「${esc(data.business_experiment.name)}」的客户证据。` : '目前没有进行中的 90 天验证；行动仍会保留，但不会自动写入商业证据。';
-    const calendarCount = Number(data.calendar?.event_count || 0);
-    const calendarHint = calendarCount ? `日历已同步 ${calendarCount} 个今日事件` : '日历尚未同步';
-    document.getElementById('life-coach').innerHTML = `<div class="life-evidence">${healthSummary(health)}<span>${calendarHint}</span></div>${weekFacts(data.week)}<form id="life-plan-form"><div class="life-action-grid">${cards}</div><div class="life-plan-footer"><p>${reviewed ? '今日计划已经锁定；如果事实记错了，可以修改晚间确认。' : businessHint}</p><div><button class="secondary-button" type="submit" ${reviewed ? 'disabled' : ''}>${reviewed ? '今日计划已锁定' : (data.actions?.length === 3 ? '更新今日行动' : '定下今日行动')}</button><button class="primary-button" type="button" data-action="open-life-review" ${data.actions?.length === 3 ? '' : 'disabled'}>${reviewed ? '修改晚间确认' : '晚间确认'}</button></div></div></form>`;
-    if (!reviewed) document.getElementById('life-plan-form').addEventListener('submit', submitLifePlan);
+    const calendarHint = calendar.event_count ? `日历有 ${calendar.event_count} 条候选可一键验收` : '日历暂无候选';
+    const recordRows = records.length ? records.map(r => `<div class="life-record-row"><span class="life-action-icon">${categoryInfo(r.category).icon}</span><div><b>${esc(r.title)}</b><small>${formatDate(r.completed_at)} · ${categoryInfo(r.category).label}${r.source === 'calendar' ? ' · 来自日历' : ''}</small></div><button class="text-button danger-text" type="button" data-action="undo-life-record" data-id="${r.id}">撤销</button></div>`).join('') : '<p class="muted">还没有验收记录，完成一次就记一次，不用等晚上。</p>';
+    el.innerHTML = `<div class="life-evidence">${healthSummary(health)}<span>${calendarHint}</span></div><div class="life-period-card"><div class="life-period-head"><div><p class="eyebrow">进行中的周期</p><h3>${formatDate(period.start_date)} → ${formatDate(period.end_date)}</h3>${period.note ? `<p class="life-period-note">${esc(period.note)}</p>` : ''}</div><div class="life-period-actions"><button class="primary-button" type="button" data-action="open-life-record">记录完成</button><button class="secondary-button" type="button" data-action="open-life-period">规划新周期</button><button class="ghost-button" type="button" data-action="edit-life-period" data-id="${period.id}">修改目标</button></div></div><div class="life-progress-grid">${cards}</div><div class="life-records"><div class="card-heading"><h2>最近的验收</h2><span>${records.length} 条</span></div>${recordRows}</div>`;
 }
 
 function healthSummary(health) {
@@ -91,24 +102,59 @@ function healthSummary(health) {
     return `<span>${health?.status === 'unavailable' ? '佳明数据暂不可用' : '佳明尚未连接'}</span>`;
 }
 
-function weekFacts(week) {
-    if (!week) return '';
-    return `<div class="life-week-facts"><span>近7天已确认</span><b>出门 ${Number(week.world_completed || 0)} 次</b><b>连接 ${Number(week.relationship_completed || 0)} 次</b><b>客户/市场 ${Number(week.business_external_completed || 0)} 次</b><b>走出两点一线 ${Number(week.outside_days || 0)} 天</b></div>`;
+function openLifeRecord() {
+    const period = state.lifeCoach?.active_period;
+    if (!period) { toast('先规划一个行动周期', true); return; }
+    reset('life-record-form');
+    set('life-record-calendar-id', '');
+    set('life-record-date', new Date().toISOString().slice(0, 10));
+    renderLifeCandidates();
+    openDialog('life-record-dialog');
 }
 
-function openLifeReview() {
-    const data = state.lifeCoach || {};
-    if (data.actions?.length !== 3) { toast('请先写下今天的三个现实行动', true); return; }
-    const actions = Object.fromEntries(data.actions.map(item => [item.category, item]));
-    document.getElementById('life-review-actions').innerHTML = lifeCategories.map(item => {
-        const action = actions[item.key];
-        const pending = action.status !== 'completed' && action.status !== 'skipped';
-        return `<fieldset class="life-review-row"><legend>${item.label}</legend><p>${esc(action.title)}</p><div class="review-result-fields"><label>结果<select id="life-result-${item.key}" required>${pending ? '<option value="" selected disabled>请选择</option>' : ''}<option value="completed" ${action.status === 'completed' ? 'selected' : ''}>做到了</option><option value="skipped" ${action.status === 'skipped' ? 'selected' : ''}>没做到</option></select></label><label>事实或阻碍（可选）<input id="life-note-${item.key}" maxlength="500" value="${attr(action.result_note || '')}" placeholder="发生了什么？"></label></div></fieldset>`;
-    }).join('');
-    set('life-location', data.review?.location_scope || 'beyond_two_points');
-    set('life-stimulation', data.review?.low_stimulation_bucket || 'under_30m');
-    set('life-day-note', data.review?.day_note || '');
-    openDialog('life-review-dialog');
+function renderLifeCandidates() {
+    const el = document.getElementById('life-record-candidates');
+    if (!el) return;
+    const selected = val('life-record-category');
+    const candidates = (state.lifeCoach?.calendar?.candidates || []).filter(c => !selected || c.category === selected);
+    el.innerHTML = candidates.length ? `<p class="eyebrow">日历里的候选（点“用这条”自动填入）</p>${candidates.map(c => `<div class="life-candidate-row"><div><b>${esc(c.title || '未命名事件')}</b><small>${formatDate(c.event_date)}${c.starts_at ? ' ' + c.starts_at : ''} · ${(lifeCategories.find(x => x.key === c.category) || { label: c.category }).label}</small></div><button class="secondary-button" type="button" data-action="pick-life-calendar" data-id="${c.id}" data-category="${c.category}" data-title="${attr(c.title || '')}" data-date="${c.event_date}">用这条</button></div>`).join('')}` : '<p class="muted">当前周期内没有可用的日历候选，也可以手写记录。</p>';
+}
+
+function pickLifeCalendar(button) {
+    set('life-record-calendar-id', button.dataset.id);
+    set('life-record-category', button.dataset.category);
+    set('life-record-title', button.dataset.title);
+    set('life-record-date', String(button.dataset.date || '').slice(0, 10));
+    renderLifeCandidates();
+}
+
+function openLifePeriod(id = '') {
+    const period = id ? (state.lifeCoach?.active_period || {}) : {};
+    reset('life-period-form');
+    set('life-period-id', period.id || '');
+    const today = new Date();
+    set('life-period-start', period.start_date || today.toISOString().slice(0, 10));
+    const end = new Date(); end.setDate(end.getDate() + 13);
+    set('life-period-end', period.end_date || end.toISOString().slice(0, 10));
+    set('life-target-world', period.world_target ?? 3);
+    set('life-target-relationship', period.relationship_target ?? 2);
+    set('life-target-business_external', period.business_external_target ?? 2);
+    set('life-period-note', period.note || '');
+    document.getElementById('life-period-dialog-title').textContent = period.id ? '修改行动周期' : '规划一个行动周期';
+    document.querySelector('#life-period-form .primary-button').textContent = period.id ? '保存修改' : '开始这个周期';
+    refreshPeriodCalendarHint();
+    openDialog('life-period-dialog');
+}
+
+async function refreshPeriodCalendarHint() {
+    const start = val('life-period-start'), end = val('life-period-end');
+    const hint = document.getElementById('life-period-calendar-hint');
+    if (!start || !end || !hint) return;
+    try {
+        const data = await api(`/api/life/calendar-candidates?start=${start}&end=${end}`);
+        const c = data.counts || {};
+        hint.textContent = `你的日历在这个周期内已有：出门 ${c.world || 0} 项 · 关系 ${c.relationship || 0} 项 · 商业 ${c.business_external || 0} 项（只作参考，不会自动计数）`;
+    } catch { hint.textContent = '日历参考暂不可用'; }
 }
 
 function focusCard(x) { return `<article class="focus-card"><div class="focus-kicker"><span class="pulse"></span>今日焦点 <span>${x.last_progress_at ? `上次推进 ${relativeDate(x.last_progress_at)}` : '这是第一步'}</span></div><h2>${esc(x.idea)}</h2><p class="goal">${esc(x.goal)}</p><div class="next-action"><small>下一步最小行动</small><strong>${esc(x.next_action || '先花 3 分钟，写下你准备怎么开始')}</strong></div><div class="focus-actions"><button class="primary-button big" data-action="checkin" data-id="${x.id}" data-next="${attr(x.next_action)}">✓ 我推进了</button><button class="secondary-button" data-action="pause" data-id="${x.id}">先放一放</button><button class="ghost-button" data-action="finish" data-id="${x.id}">结束并沉淀</button></div></article>`; }
@@ -168,24 +214,31 @@ async function submitBusiness(e) { e.preventDefault(); const id = val('business-
 async function deleteBusiness(id) { if (!confirm('确定永久删除这个90天项目吗？所有打卡和复盘记录也会一起删除，且无法恢复。')) return; try { await api(`/api/business/${id}`, { method: 'DELETE' }); toast('90天项目已删除'); loadBusiness(); } catch (error) { toast(error.message, true); } }
 async function submitBusinessCheckin(e) { e.preventDefault(); const id = val('business-checkin-id'); await perform(e, `/api/business/${id}/checkins`, { contacts: num('bc-contacts'), interviews: num('bc-interviews'), offers: num('bc-offers'), paid_customers: num('bc-paid'), revenue: num('bc-revenue'), evidence: val('bc-evidence'), next_action: val('bc-next') }, '今天的商业事实已记下', () => { close('business-checkin-dialog'); loadBusiness(); }); }
 async function submitBusinessReview(e) { e.preventDefault(); const id = val('business-review-id'); await perform(e, `/api/business/${id}/reviews`, { repeated_pain: val('br-pain'), customer_behavior: val('br-behavior'), biggest_risk: val('br-risk'), next_test: val('br-next'), decision: val('br-decision') }, '本周判断已保存', () => { close('business-review-dialog'); loadBusiness(); }); }
-async function submitLifePlan(e) {
+async function submitLifeRecord(e) {
     e.preventDefault();
     const button = e.submitter; button.disabled = true;
-    const actions = lifeCategories.map(item => ({ category: item.key, title: val(`life-action-${item.key}`) }));
+    const body = { category: val('life-record-category'), title: val('life-record-title'), date: val('life-record-date'), note: val('life-record-note'), calendar_observation_id: val('life-record-calendar-id') || null };
     try {
-        const data = await api('/api/life/today/actions', putJson({ actions }));
-        state.lifeCoach = data.life_coach; renderLifeCoach(state.lifeCoach); toast('今天只盯住这三件事');
+        const data = await api('/api/life/records', json(body));
+        state.lifeCoach = data.life_coach; renderLifeCoach(state.lifeCoach); close('life-record-dialog'); toast('已记录，继续真实生活');
     } catch (error) { toast(error.message, true); } finally { button.disabled = false; }
 }
-async function submitLifeReview(e) {
+async function submitLifePeriod(e) {
     e.preventDefault();
     const button = e.submitter; button.disabled = true;
-    const results = lifeCategories.map(item => ({ category: item.key, status: val(`life-result-${item.key}`), note: val(`life-note-${item.key}`) }));
-    const body = { results, location_scope: val('life-location'), low_stimulation_bucket: val('life-stimulation'), day_note: val('life-day-note') };
+    const id = val('life-period-id');
+    const body = { start_date: val('life-period-start'), end_date: val('life-period-end'), note: val('life-period-note'), targets: { world: num('life-target-world'), relationship: num('life-target-relationship'), business_external: num('life-target-business_external') } };
     try {
-        const data = await api('/api/life/today/review', putJson(body));
-        state.lifeCoach = data.life_coach; renderLifeCoach(state.lifeCoach); close('life-review-dialog'); toast('今天的事实已经留下');
+        const data = await api(id ? `/api/life/periods/${id}` : '/api/life/periods', id ? putJson(body) : json(body));
+        state.lifeCoach = data.life_coach; renderLifeCoach(state.lifeCoach); close('life-period-dialog'); toast(id ? '周期已更新' : '周期开始了，按自己的节奏来');
     } catch (error) { toast(error.message, true); } finally { button.disabled = false; }
+}
+async function deleteLifeRecord(id) {
+    if (!confirm('撤销这条验收记录吗？')) return;
+    try {
+        const data = await api(`/api/life/records/${id}`, { method: 'DELETE' });
+        state.lifeCoach = data.life_coach; renderLifeCoach(state.lifeCoach); toast('已撤销');
+    } catch (error) { toast(error.message, true); }
 }
 async function changeState(id, action) { try { await api(`/api/experiments/${id}/state`, json({ action })); toast('它重新回到进行中了'); loadToday(); } catch (error) { toast(error.message, true); } }
 async function perform(e, url, body, message, done) { const button = e.submitter; button.disabled = true; try { await api(url, json(body)); toast(message); done(); } catch (error) { toast(error.message, true); } finally { button.disabled = false; } }

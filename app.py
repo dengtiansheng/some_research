@@ -382,75 +382,119 @@ def get_today():
         return jsonify({'error': '暂时无法加载今日行动'}), 500
 
 
-@app.route('/api/life/today/actions', methods=['PUT'])
-def save_life_actions():
-    """保存今天固定的三个现实行动。"""
+def _parse_date(value, label):
+    """把 YYYY-MM-DD 字符串解析成 date，失败时抛出可读错误。"""
+    if not value:
+        raise ValueError(f'请选择{label}')
+    try:
+        return datetime.strptime(str(value), '%Y-%m-%d').date()
+    except ValueError:
+        raise ValueError(f'{label}格式应为 YYYY-MM-DD')
+
+
+def _life_targets(raw_targets):
+    """解析周期目标数量，非法值一律抛错。"""
+    targets = raw_targets or {}
+    parsed = {}
+    for key in ('world', 'relationship', 'business_external'):
+        try:
+            value = int(targets.get(key, 0))
+        except (TypeError, ValueError):
+            raise ValueError('目标数量必须是整数')
+        if value < 0:
+            raise ValueError('目标数量不能为负数')
+        parsed[key] = value
+    return parsed
+
+
+@app.route('/api/life/periods', methods=['POST'])
+def create_life_period():
+    """新建一个行动周期；旧的进行中周期自动归档。"""
     try:
         data = request.get_json(silent=True) or {}
-        raw_actions = data.get('actions')
-        if not isinstance(raw_actions, list):
-            return jsonify({'success': False, 'error': '行动格式不正确'}), 400
-        expected = {'world', 'relationship', 'business_external'}
-        actions = []
-        for item in raw_actions:
-            if not isinstance(item, dict):
-                return jsonify({'success': False, 'error': '行动格式不正确'}), 400
-            category = str(item.get('category', '')).strip()
-            title = str(item.get('title', '')).strip()
-            if category not in expected or not title or len(title) > 300:
-                return jsonify({'success': False, 'error': '请完整填写三个现实行动，每项不超过300字'}), 400
-            actions.append({'category': category, 'title': title})
-        if len(actions) != 3 or {item['category'] for item in actions} != expected:
-            return jsonify({'success': False, 'error': '每天需要出门、关系和商业外部行动各一项'}), 400
-        result = convert_decimals(get_project_manager().save_life_actions(actions))
-        return jsonify({'success': True, 'life_coach': result})
+        start_date = _parse_date(data.get('start_date'), '开始日期')
+        end_date = _parse_date(data.get('end_date'), '结束日期')
+        period_id = get_project_manager().create_life_period(
+            start_date, end_date, _life_targets(data.get('targets')),
+            str(data.get('note', '')).strip()
+        )
+        life_coach = convert_decimals(get_project_manager().get_life_coach())
+        return jsonify({'success': True, 'period_id': period_id, 'life_coach': life_coach})
     except ValueError as e:
         return jsonify({'success': False, 'error': str(e)}), 400
     except Exception:
-        app.logger.exception('保存现实行动失败')
-        return jsonify({'success': False, 'error': '现实行动保存失败，请稍后再试'}), 500
+        app.logger.exception('创建行动周期失败')
+        return jsonify({'success': False, 'error': '周期创建失败，请稍后再试'}), 500
 
 
-@app.route('/api/life/today/review', methods=['PUT'])
-def save_life_review():
-    """保存当天晚间确认。"""
+@app.route('/api/life/periods/<int:period_id>', methods=['PUT'])
+def update_life_period(period_id):
+    """修改行动周期的日期、目标数量或备注。"""
     try:
         data = request.get_json(silent=True) or {}
-        raw_results = data.get('results')
-        expected = {'world', 'relationship', 'business_external'}
-        if not isinstance(raw_results, list):
-            return jsonify({'success': False, 'error': '确认格式不正确'}), 400
-        results = []
-        for item in raw_results:
-            if not isinstance(item, dict):
-                return jsonify({'success': False, 'error': '确认格式不正确'}), 400
-            category = str(item.get('category', '')).strip()
-            status = str(item.get('status', '')).strip()
-            note = str(item.get('note', '')).strip()
-            if category not in expected or status not in ('completed', 'skipped') or len(note) > 500:
-                return jsonify({'success': False, 'error': '请确认三个行动是否完成'}), 400
-            results.append({'category': category, 'status': status, 'note': note})
-        if len(results) != 3 or {item['category'] for item in results} != expected:
-            return jsonify({'success': False, 'error': '请确认三个行动是否完成'}), 400
-
-        location_scope = str(data.get('location_scope', '')).strip()
-        stimulation = str(data.get('low_stimulation_bucket', '')).strip()
-        if location_scope not in ('two_points_only', 'beyond_two_points', 'not_sure'):
-            return jsonify({'success': False, 'error': '请选择今天的活动范围'}), 400
-        if stimulation not in ('under_30m', '30_60m', '1_2h', 'over_2h', 'not_sure'):
-            return jsonify({'success': False, 'error': '请选择低级刺激使用时长'}), 400
-        day_note = str(data.get('day_note', '')).strip()
-        if len(day_note) > 1000:
-            return jsonify({'success': False, 'error': '今日感受请控制在1000字以内'}), 400
-        result = convert_decimals(get_project_manager().save_life_review(
-            results, location_scope, stimulation, day_note
-        ))
-        return jsonify({'success': True, 'life_coach': result})
+        start_date = _parse_date(data.get('start_date'), '开始日期')
+        end_date = _parse_date(data.get('end_date'), '结束日期')
+        get_project_manager().update_life_period(
+            period_id, start_date, end_date, _life_targets(data.get('targets')),
+            str(data.get('note', '')).strip()
+        )
+        life_coach = convert_decimals(get_project_manager().get_life_coach())
+        return jsonify({'success': True, 'life_coach': life_coach})
     except ValueError as e:
         return jsonify({'success': False, 'error': str(e)}), 400
     except Exception:
-        app.logger.exception('保存晚间回顾失败')
-        return jsonify({'success': False, 'error': '晚间回顾保存失败，请稍后再试'}), 500
+        app.logger.exception('修改行动周期失败')
+        return jsonify({'success': False, 'error': '周期修改失败，请稍后再试'}), 500
+
+
+@app.route('/api/life/records', methods=['POST'])
+def add_life_record():
+    """不定时验收：为当前周期记录一次完成，可关联日历候选。"""
+    try:
+        data = request.get_json(silent=True) or {}
+        calendar_id = data.get('calendar_observation_id')
+        record_id = get_project_manager().add_life_record(
+            str(data.get('category', '')).strip(),
+            str(data.get('title', '')).strip(),
+            str(data.get('note', '')).strip(),
+            date_str=str(data.get('date', '') or '').strip(),
+            calendar_observation_id=int(calendar_id) if calendar_id else None
+        )
+        life_coach = convert_decimals(get_project_manager().get_life_coach())
+        return jsonify({'success': True, 'record_id': record_id, 'life_coach': life_coach})
+    except ValueError as e:
+        return jsonify({'success': False, 'error': str(e)}), 400
+    except Exception:
+        app.logger.exception('记录行动完成失败')
+        return jsonify({'success': False, 'error': '记录失败，请稍后再试'}), 500
+
+
+@app.route('/api/life/records/<int:record_id>', methods=['DELETE'])
+def delete_life_record(record_id):
+    """撤销一条验收记录。"""
+    try:
+        get_project_manager().delete_life_record(record_id)
+        life_coach = convert_decimals(get_project_manager().get_life_coach())
+        return jsonify({'success': True, 'life_coach': life_coach})
+    except ValueError as e:
+        return jsonify({'success': False, 'error': str(e)}), 400
+    except Exception:
+        app.logger.exception('撤销验收记录失败')
+        return jsonify({'success': False, 'error': '撤销失败，请稍后再试'}), 500
+
+
+@app.route('/api/life/calendar-candidates', methods=['GET'])
+def get_life_calendar_candidates():
+    """按日期范围返回未确认的日历候选（规划周期时做参考）。"""
+    try:
+        start_date = _parse_date(request.args.get('start'), '开始日期')
+        end_date = _parse_date(request.args.get('end'), '结束日期')
+        return jsonify(get_project_manager().get_calendar_candidates(start_date, end_date))
+    except ValueError as e:
+        return jsonify({'success': False, 'error': str(e)}), 400
+    except Exception:
+        app.logger.exception('查询日历候选失败')
+        return jsonify({'success': False, 'error': '日历查询失败，请稍后再试'}), 500
 
 
 def _shortcut_authorized():
