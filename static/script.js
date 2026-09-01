@@ -22,6 +22,7 @@ function handleClick(event) {
     const id = Number(action.dataset.id || 0), kind = action.dataset.action;
     if (kind === 'open-idea') openDialog('idea-dialog');
     if (kind === 'open-experiment') openExperiment();
+    if (kind === 'detail') openDetail(id, action.dataset.kind);
     if (kind === 'start-idea') openExperiment(id, action.dataset.idea);
     if (kind === 'checkin') openCheckin(id, action.dataset.next);
     if (kind === 'pause') openPause(id);
@@ -164,8 +165,8 @@ async function loadExperiments(page = state.pages.experiments) {
     const target = document.getElementById('experiments-list'); target.innerHTML = skeleton();
     try { const [data, pausedData] = await Promise.all([api(`/api/experiments?page=${page}&per_page=20`), api('/api/experiments/paused')]), items = data.items || data, paused = pausedData.items || pausedData; state.pages.experiments = page; target.innerHTML = items.length ? items.map(experimentCard).join('') : emptyList('没有进行中的实验', '选一个真正让你好奇的问题开始吧。'); document.getElementById('paused-list').innerHTML = paused.length ? paused.map(pausedCard).join('') : '<p class="muted">没有暂停中的实验。</p>'; renderPagination('experiments', data); } catch (error) { target.innerHTML = errorState(error.message); }
 }
-function experimentCard(x) { const overdue = Number(x.days_left) < 0; return `<article class="project-card"><div class="project-top"><span class="status-dot"></span>${overdue ? `超出原计划 ${Math.abs(x.days_left)} 天` : `还剩 ${x.days_left} 天`}</div><h2>${esc(x.idea)}</h2><p>${esc(x.goal)}</p><div class="next-inline"><small>下一步</small><strong>${esc(x.next_action || '尚未设置')}</strong></div><div class="project-actions"><button class="primary-button" data-action="checkin" data-id="${x.id}" data-next="${attr(x.next_action)}">记一次进展</button><button class="secondary-button" data-action="pause" data-id="${x.id}">暂停</button><button class="ghost-button" data-action="finish" data-id="${x.id}">完成</button><button class="ghost-button danger-text" data-action="drop" data-id="${x.id}">停止</button></div></article>`; }
-function pausedCard(x) { return `<article class="project-card paused-card"><div class="project-top">${x.wake_at ? `${formatDate(x.wake_at)} 唤醒` : '暂时休息'}</div><h2>${esc(x.idea)}</h2><p>${esc(x.next_action || x.goal)}</p><div class="project-actions"><button class="secondary-button" data-action="resume" data-id="${x.id}">重新开始</button><button class="ghost-button danger-text" data-action="drop" data-id="${x.id}">结束探索</button></div></article>`; }
+function experimentCard(x) { const overdue = Number(x.days_left) < 0; return `<article class="project-card"><div class="project-top"><span class="status-dot"></span>${overdue ? `超出原计划 ${Math.abs(x.days_left)} 天` : `还剩 ${x.days_left} 天`}</div><h2>${esc(x.idea)}</h2><p>${esc(x.goal)}</p><div class="next-inline"><small>下一步</small><strong>${esc(x.next_action || '尚未设置')}</strong></div><div class="project-actions"><button class="primary-button" data-action="checkin" data-id="${x.id}" data-next="${attr(x.next_action)}">记一次进展</button><button class="secondary-button" data-action="pause" data-id="${x.id}">暂停</button><button class="ghost-button" data-action="detail" data-kind="experiment" data-id="${x.id}">查看详情</button><button class="ghost-button" data-action="finish" data-id="${x.id}">完成</button><button class="ghost-button danger-text" data-action="drop" data-id="${x.id}">停止</button></div></article>`; }
+function pausedCard(x) { return `<article class="project-card paused-card"><div class="project-top">${x.wake_at ? `${formatDate(x.wake_at)} 唤醒` : '暂时休息'}</div><h2>${esc(x.idea)}</h2><p>${esc(x.next_action || x.goal)}</p><div class="project-actions"><button class="secondary-button" data-action="resume" data-id="${x.id}">重新开始</button><button class="ghost-button" data-action="detail" data-kind="experiment" data-id="${x.id}">查看详情</button><button class="ghost-button danger-text" data-action="drop" data-id="${x.id}">结束探索</button></div></article>`; }
 
 async function loadIncubator(page = state.pages.incubator) {
     const target = document.getElementById('incubator-list'); target.innerHTML = skeleton();
@@ -174,7 +175,7 @@ async function loadIncubator(page = state.pages.incubator) {
 
 async function loadArchive(page = state.pages.archive) {
     const target = document.getElementById('archive-list'); target.innerHTML = skeleton();
-    try { const data = await api(`/api/archive?page=${page}&per_page=12`), items = data.items || data; state.pages.archive = page; target.innerHTML = items.length ? items.map(x => `<article class="archive-card"><div class="archive-type">${x.outcome === 'dropped' ? '主动停止' : '完成探索'}</div><h2>${esc(x.idea)}</h2><p class="archive-goal">${esc(x.goal)}</p>${x.conclusion ? `<blockquote>${esc(x.conclusion)}</blockquote>` : ''}${x.skill_learned ? `<div class="learning"><small>带走的收获</small>${esc(x.skill_learned)}</div>` : ''}<time>${formatDate(x.completed_at)}</time></article>`).join('') : emptyList('还没有探索足迹', '完成或主动停止的实验，都会沉淀在这里。'); renderPagination('archive', data); } catch (error) { target.innerHTML = errorState(error.message); }
+    try { const data = await api(`/api/archive?page=${page}&per_page=12`), items = data.items || data; state.pages.archive = page; target.innerHTML = items.length ? items.map(x => `<article class="archive-card"><div class="archive-type">${x.outcome === 'dropped' ? '主动停止' : '完成探索'}</div><h2>${esc(x.idea)}</h2><p class="archive-goal">${esc(x.goal)}</p>${x.conclusion ? `<blockquote>${esc(x.conclusion)}</blockquote>` : ''}${x.skill_learned ? `<div class="learning"><small>带走的收获</small>${esc(x.skill_learned)}</div>` : ''}<time>${formatDate(x.completed_at)}</time><div class="project-actions"><button class="ghost-button" data-action="detail" data-kind="archive" data-id="${x.id}">查看详情</button></div></article>`).join('') : emptyList('还没有探索足迹', '完成或主动停止的实验，都会沉淀在这里。'); renderPagination('archive', data); } catch (error) { target.innerHTML = errorState(error.message); }
 }
 
 async function loadBusiness() {
@@ -199,6 +200,43 @@ function openDialog(id) { document.getElementById(id).showModal(); }
 function reset(id) { document.getElementById(id).reset(); }
 function openExperiment(id = '', idea = '') { reset('experiment-form'); set('experiment-idea-id', id); set('experiment-idea', idea || ''); openDialog('experiment-dialog'); }
 function openCheckin(id, next = '') { reset('checkin-form'); set('checkin-id', id); set('checkin-next-action', next || ''); openDialog('checkin-dialog'); }
+async function openDetail(id, kind) {
+    const url = kind === 'archive' ? `/api/archive/${id}` : `/api/experiments/${id}`;
+    try {
+        const item = await api(url);
+        const body = document.getElementById('detail-body');
+        body.innerHTML = detailHtml(item, kind);
+        openDialog('detail-dialog');
+    } catch (error) { toast(error.message, true); }
+}
+function detailField(label, value) { return value ? `<div class="detail-field"><small>${label}</small><p>${esc(value)}</p></div>` : ''; }
+function progressTimeline(notes) {
+    if (!notes || !notes.length) return '<p class="muted">还没有进度记录。点“记一次进展”留下第一条。</p>';
+    return notes.map(n => `<div class="progress-item"><time>${esc(n.date)}</time><p>${esc(n.note)}</p></div>`).join('');
+}
+function detailHtml(x, kind) {
+    const isArchive = kind === 'archive';
+    const typeLabel = isArchive ? (x.outcome === 'dropped' ? '主动停止' : '完成探索') : (x.status === 'paused' ? '暂停中' : '进行中');
+    const title = x.idea || x.name || '';
+    const fields = [
+        detailField('目标', x.goal),
+        detailField('备注', x.notes),
+        detailField('下一步最小行动', x.next_action),
+        detailField('预算', x.budget != null && x.budget !== '' ? `¥${money(x.budget)}` : ''),
+        detailField('持续天数', x.duration_days),
+        detailField('开始日期', x.start_date ? formatDate(x.start_date) : ''),
+        detailField('结束日期', x.end_date ? formatDate(x.end_date) : ''),
+        detailField('创建时间', x.created_at ? String(x.created_at).slice(0, 16) : ''),
+        detailField('最后一次推进', x.last_progress_at ? String(x.last_progress_at).slice(0, 16) : ''),
+        detailField('唤醒日期', x.wake_at ? formatDate(x.wake_at) : ''),
+        detailField('验证或学到的', x.skill_learned),
+        detailField('还想继续吗', x.experience),
+        detailField('连接可能性', x.connection),
+        detailField('结论', x.conclusion),
+        detailField('完成时间', x.completed_at ? String(x.completed_at).slice(0, 16) : ''),
+    ].filter(Boolean).join('');
+    return `<div class="detail-head"><span class="archive-type">${typeLabel}</span><h2>${esc(title)}</h2></div><div class="detail-grid">${fields || '<p class="muted">暂无更多信息</p>'}</div><h3 class="detail-sub">反馈进展</h3><div class="progress-timeline">${progressTimeline(x.progress_notes)}</div><div class="dialog-actions"><button class="secondary-button" type="button" data-close="detail-dialog">关闭</button></div>`;
+}
 function openPause(id) { reset('pause-form'); set('pause-id', id); const wake = new Date(); wake.setDate(wake.getDate() + 7); set('pause-wake-at', wake.toISOString().slice(0, 10)); openDialog('pause-dialog'); }
 function openFinish(id) { reset('finish-form'); set('finish-id', id); openDialog('finish-dialog'); }
 function openDrop(id) { reset('drop-form'); set('drop-id', id); openDialog('drop-dialog'); }

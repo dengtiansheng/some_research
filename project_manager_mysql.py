@@ -382,6 +382,46 @@ class ProjectManagerMySQL:
     def archive_file(self):
         return 'archive'
     
+    def get_project_detail(self, project_id: int):
+        """按 id 读取项目详情（任意状态）+ 其所有进度记录，用于详情页展示。
+
+        返回 dict；未找到返回 None。字段中 Decimal 转 float，日期转字符串。
+        """
+        rows = self._execute_query(
+            "SELECT * FROM projects WHERE id = %s",
+            (project_id,),
+        )
+        if not rows:
+            return None
+        item = dict(rows[0])
+
+        # 进度记录（反馈进展历史）
+        item['progress_notes'] = []
+        progress_rows = self._execute_query(
+            "SELECT created_at, note FROM progress_notes "
+            "WHERE project_id = %s ORDER BY created_at ASC",
+            (project_id,),
+        )
+        for p_row in progress_rows:
+            created_at = p_row['created_at']
+            date_str = (created_at.strftime('%Y-%m-%d %H:%M:%S')
+                        if isinstance(created_at, datetime) else str(created_at))
+            item['progress_notes'].append({'date': date_str, 'note': p_row['note']})
+
+        # Decimal 转 float
+        for key, value in list(item.items()):
+            if isinstance(value, Decimal):
+                item[key] = float(value)
+        # 日期转字符串
+        for key in ['created_at', 'updated_at', 'completed_at', 'start_date', 'end_date']:
+            if key in item and item[key]:
+                v = item[key]
+                if isinstance(v, datetime):
+                    item[key] = v.strftime('%Y-%m-%d') if key in ('start_date', 'end_date') else v.strftime('%Y-%m-%d %H:%M:%S')
+                elif hasattr(v, 'strftime'):
+                    item[key] = v.strftime('%Y-%m-%d') if key in ('start_date', 'end_date') else v.strftime('%Y-%m-%d %H:%M:%S')
+        return item
+
     # ========== 进行中实验操作 ==========
     
     def start_experiment(self, idea_id: Optional[int] = None, 

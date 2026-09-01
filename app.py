@@ -308,12 +308,11 @@ def get_archive_item(archive_id):
     """获取单个归档项目详情"""
     try:
         pm = get_project_manager()
-        archive = pm._load_json(pm.archive_file)
-        item = next((a for a in archive if a['id'] == archive_id), None)
-        if item:
-            item = convert_decimals(item)
-            return jsonify(item)
-        return jsonify({'error': '未找到归档项目'}), 404
+        item = pm.get_project_detail(archive_id)
+        if not item or item.get('status') != 'archived':
+            return jsonify({'error': '未找到归档项目'}), 404
+        item = convert_decimals(item)
+        return jsonify(item)
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
@@ -336,23 +335,21 @@ def get_experiment(exp_id):
     """获取单个实验详情"""
     try:
         pm = get_project_manager()
-        experiments = pm._load_json(pm.active_file)
-        exp = next((e for e in experiments if e['id'] == exp_id), None)
-        if exp:
-            # 计算剩余天数
-            end_date_str = exp.get('end_date', '')
-            if isinstance(end_date_str, str):
-                try:
-                    end_date = datetime.strptime(end_date_str, '%Y-%m-%d')
-                    days_left = (end_date - datetime.now()).days
-                    exp['days_left'] = days_left
-                except:
-                    exp['days_left'] = 0
-            else:
+        exp = pm.get_project_detail(exp_id)
+        if not exp or exp.get('status') == 'archived':
+            return jsonify({'error': '未找到实验'}), 404
+        # 计算剩余天数
+        end_date_str = exp.get('end_date', '')
+        if end_date_str:
+            try:
+                end_date = datetime.strptime(end_date_str, '%Y-%m-%d')
+                exp['days_left'] = (end_date - datetime.now()).days
+            except Exception:
                 exp['days_left'] = 0
-            exp = convert_decimals(exp)
-            return jsonify(exp)
-        return jsonify({'error': '未找到实验'}), 404
+        else:
+            exp['days_left'] = 0
+        exp = convert_decimals(exp)
+        return jsonify(exp)
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
